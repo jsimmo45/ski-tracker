@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher foreground: a white peak with a ski track winding down it. Artwork sits inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,76 L46,36 L56,52 L64,42 L84,76 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF1756C9"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M46,43 C52,50 40,54 46,60 C53,66 42,69 48,75" />
+</vector>

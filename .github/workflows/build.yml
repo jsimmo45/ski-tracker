@@ -1,0 +1,135 @@
+# Builds the APK on every push, checks it, and publishes it.
+#
+#   test     engine and file-format tests (Node, no Android needed)
+#   apk      builds the installable APK and runs Android lint
+#   smoke    installs a test build on an emulator and records a simulated run,
+#            including with the screen off
+#   release  attaches the APK to the "latest" release, so
+#            https://github.com/<owner>/<repo>/releases/latest/download/ski-tracker.apk
+#            always points at the newest build that passed every check
+name: build
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION_CODE: ${{ github.run_number }}
+  VERSION_NAME: 0.1.${{ github.run_number }}
+
+jobs:
+  test:
+    name: Engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run engine and file-format tests
+        run: node --version && node --test tests/*.test.js
+
+  apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The runner's default JDK is newer than this Gradle version supports.
+      - name: Use JDK 17
+        run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Build test APK (with test hooks, for the emulator job)
+        run: |
+          ./gradlew --no-daemon --stacktrace assembleDebug -PskiTrackerTestHooks=true
+          cp app/build/outputs/apk/debug/app-debug.apk ski-tracker-test.apk
+      - name: Build APK
+        run: |
+          ./gradlew --no-daemon --stacktrace assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ski-tracker.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: |
+            ski-tracker.apk
+            ski-tracker-test.apk
+          if-no-files-found: error
+      - name: Android lint
+        run: ./gradlew --no-daemon lintDebug
+      - name: Lint report
+        if: always()
+        run: cat app/build/reports/lint-results-debug.txt 2>/dev/null || echo "no lint report"
+
+  smoke:
+    name: Emulator smoke test
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Record a simulated run on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash tools/smoke_test.sh ski-tracker-test.apk smoke-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-output
+          path: smoke-out
+      # When the emulator test fails, also push its screenshots and logs to a
+      # ci-smoke branch, where they can be read without downloading the artifact.
+      - name: Publish failure output to the ci-smoke branch
+        if: failure()
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          [ -d smoke-out ] || exit 0
+          cd smoke-out
+          git init -q -b ci-smoke
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Smoke test output for ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-smoke
+
+  release:
+    name: Publish APK
+    needs: [test, apk, smoke]
+    # main, plus the branch the first version was built on so that it could be
+    # installed before its pull request was merged.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ski-tracker-v1')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+      - name: Replace the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest ski-tracker.apk \
+            --target "$GITHUB_SHA" \
+            --title "Ski Tracker $VERSION_NAME" \
+            --latest \
+            --notes "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Download ski-tracker.apk on your phone and open it to install or update."

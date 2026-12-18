@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>Ski Tracker</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="app">
+
+  <!-- Record: the screen you see on the hill -->
+  <section id="view-record" class="view" aria-labelledby="record-title">
+    <header class="masthead">
+      <h1 id="record-title">Ski Tracker</h1>
+      <p id="rec-status" class="status" role="status"></p>
+    </header>
+    <div id="rec-alerts"></div>
+    <div id="rec-body"></div>
+  </section>
+
+  <!-- Days: history and season totals -->
+  <section id="view-days" class="view" aria-labelledby="days-title" hidden>
+    <header class="masthead">
+      <h1 id="days-title">Days</h1>
+      <button type="button" class="btn quiet" id="btn-import">Import days</button>
+      <input type="file" id="file-import" multiple hidden accept=".skiz,.gpx,.csv,.zip,application/zip,application/gpx+xml,text/csv,application/octet-stream,*/*">
+    </header>
+    <div id="days-body"></div>
+  </section>
+
+  <!-- One day in detail -->
+  <section id="view-day" class="view" aria-labelledby="day-title" hidden>
+    <header class="masthead">
+      <button type="button" class="btn quiet back" id="btn-back">Days</button>
+    </header>
+    <div id="day-body"></div>
+  </section>
+
+  <!-- Settings -->
+  <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
+    <header class="masthead">
+      <h1 id="settings-title">Settings</h1>
+    </header>
+    <div id="settings-body"></div>
+  </section>
+
+</main>
+
+<nav id="tabs" aria-label="Sections">
+  <button type="button" data-tab="record" aria-current="page">Record</button>
+  <button type="button" data-tab="days">Days</button>
+  <button type="button" data-tab="settings">Settings</button>
+</nav>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlg-form"></form>
+</dialog>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="engine.js"></script>
+<script src="formats.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
