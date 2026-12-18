@@ -1,0 +1,2 @@
+12-18 06:31:22.565  3131  3131 I SkiTracker: Recording rec-1797575482
+12-18 06:33:22.958  3131  3131 I SkiTracker: Stopped rec-1797575482 after 113 fixes

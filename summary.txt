@@ -1,0 +1,15 @@
+[smoke] device: 14 (API 34)
+[smoke] PASS: install
+[smoke] PASS: recorder is a foreground service
+[smoke] PASS: fixes are logged while the app is on screen (61 after 60 s)
+[smoke] PASS: fixes keep being logged with the screen off (61 -> 111 after 50 s)
+[smoke] PASS: recorder stops when asked
+[smoke] PASS: no crash in logcat
+[smoke] PASS: page ran without script errors
+[smoke] PASS: the day was summarised by the page
+[smoke] PASS: the simulated descent was detected as one run
+[smoke] first fixes:
+#skitracker v1 t,lat,lon,alt,brg,spd,hacc,vacc,sacc,pres,msl
+1797575486.553,38.4207283,-79.9954400,1397.00,0.0,9.77,5.0,0.5,0.50,1013.25,1428.31
+1797575487.568,38.4206583,-79.9953783,1394.00,0.0,9.77,5.0,0.5,0.50,1013.25,1425.31
+1797575488.582,38.4205883,-79.9953200,1391.00,0.0,9.77,5.0,0.5,0.50,1013.25,1422.31
