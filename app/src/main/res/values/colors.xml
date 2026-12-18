@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Kept in step with the CSS custom properties in assets/www/style.css. -->
+    <color name="snow">#F2F5F7</color>
+    <color name="paper">#FFFFFF</color>
+    <color name="ink">#12233B</color>
+    <color name="piste">#1756C9</color>
+</resources>

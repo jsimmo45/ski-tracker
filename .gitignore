@@ -27,9 +27,22 @@ render.experimental.xml
 # Keystore files
 *.jks
 *.keystore
+# ...except the shared debug key every build signs with (see app/build.gradle.kts)
+!app/debug.keystore
 
 # Google Services (e.g. APIs or Firebase)
 google-services.json
 
 # Android Profiling
 *.hprof
+
+# Node
+node_modules/
+
+# Real GPS tracks used for local testing stay out of the repository
+testdata/
+*.skiz
+*.gpx
+
+# OS files
+.DS_Store
