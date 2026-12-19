@@ -146,6 +146,7 @@ check "the simulated descent was detected as one run" has '"runs":1,' "$OUT/meta
 # The trail lookup runs in the background; the simulated area has no ski
 # trails, and the emulator may have no network, so this is only reported.
 if grep -q "trails fetched" "$OUT/logcat.txt"; then note "info: $(grep -m1 -o 'trails fetched[^(]*' "$OUT/logcat.txt")"; else note "info: no trail lookup seen"; fi
+grep -oE "(trail lookup failed|Trail query (failed|timed out))[^(]*" "$OUT/logcat.txt" | sort | uniq -c | while read -r line; do note "info: $line"; done
 
 # Starting again on the same day carries on with that day's log.
 n5=$(fix_count)

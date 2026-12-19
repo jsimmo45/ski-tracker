@@ -160,8 +160,11 @@ jobs:
     # main, plus the branch the first version was built on so that it could be
     # installed before its pull request was merged. Only APKs signed with the
     # release key are published.
+    # Also from a manual run (Actions > build > Run workflow), e.g. right
+    # after the signing secrets are added.
     if: >-
-      github.event_name == 'push' && needs.apk.outputs.signed == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.apk.outputs.signed == 'true' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ski-tracker-v1')
     runs-on: ubuntu-latest
     permissions:
