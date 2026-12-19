@@ -8,7 +8,6 @@ import android.hardware.SensorManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
@@ -35,24 +34,9 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
         val locations = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        val fix = TrackingService.lastFix
-        val recording = TrackingService.isRecording
-        JSONObject()
-            .put("recording", recording)
-            .put("trackId", TrackingService.trackId ?: JSONObject.NULL)
-            .put("startedMs", TrackingService.startedMs)
-            .put("fixCount", if (recording) TrackingService.fixCount else 0)
-            .put(
-                "last",
-                if (fix == null || !recording) JSONObject.NULL else JSONObject()
-                    .put("t", fix.t)
-                    .put("lat", fix.lat)
-                    .put("lon", fix.lon)
-                    .put("alt", fix.alt ?: JSONObject.NULL)
-                    .put("spd", fix.spd ?: JSONObject.NULL)
-                    .put("hacc", fix.hacc ?: JSONObject.NULL)
-            )
-            .put("lastFixAgeMs", if (fix == null || !recording) -1L else SystemClock.elapsedRealtime() - TrackingService.lastFixElapsedMs)
+        // recording, trackId, startedMs, fixCount, last, lastFixAgeMs: from
+        // the recorder, which runs in its own process (see RecorderState).
+        RecorderState.read(context)
             .put("gpsEnabled", locations.isProviderEnabled(LocationManager.GPS_PROVIDER))
             .put("hasLocationPermission", granted(Manifest.permission.ACCESS_FINE_LOCATION))
             .put(
@@ -94,6 +78,16 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
         guarded(Unit) { store.writeMeta(id, json) }
     }
 
+    /** Extra data kept with a day (see [TrackStore.readAux]); "" if there is none. */
+    @JavascriptInterface
+    fun readAux(id: String, name: String): String = guarded("") { store.readAux(id, name) }
+
+    /** Keep extra data with a day, replacing any earlier copy. */
+    @JavascriptInterface
+    fun writeAux(id: String, name: String, text: String) {
+        guarded(Unit) { store.writeAux(id, name, text) }
+    }
+
     /** Store an imported day; returns its id, or "" if it is already present. */
     @JavascriptInterface
     fun createTrack(metaJson: String, csv: String): String = guarded("") { store.create(metaJson, csv) }
@@ -102,7 +96,7 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
     fun deleteTrack(id: String) {
         guarded(Unit) {
             // The day being recorded cannot be deleted from under the recorder.
-            if (TrackingService.isRecording && TrackingService.trackId == id) return@guarded
+            if (RecorderState.recordingTrack(activity) == id) return@guarded
             store.delete(id)
         }
     }

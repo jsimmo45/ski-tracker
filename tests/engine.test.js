@@ -103,6 +103,35 @@ test('a barometer that does not follow altitude is ignored in favour of GPS', ()
   assert.equal(T.runs, d.truth.runs);
 });
 
+test('the drive home is not counted as skiing', () => {
+  for (const seed of [1, 2, 3]) {
+    const d = S.syntheticDay({ seed });
+    const fixes = S.appendDrive(d.fixes.map(f => Object.assign({}, f)), { seed: seed + 20 });
+    for (const noisy of [false, true]) {
+      const input = noisy ? S.degrade(fixes, { seed: 11, altSigma: 5 }) : fixes;
+      const T = E.analyze(input).totals;
+      assert.equal(T.runs, d.truth.runs, `runs (seed ${seed}, noisy ${noisy})`);
+      assert.equal(T.lifts, d.truth.lifts, `lifts (seed ${seed}, noisy ${noisy})`);
+      assert.ok(T.drives >= 1, `drives (seed ${seed}, noisy ${noisy})`);
+      near(T.skiVertical, d.truth.skiVertical, noisy ? 0.03 : 0.005, 'ski vertical');
+      near(T.maxSpeed, d.truth.maxSpeed, noisy ? 0.05 : 0.01, 'max speed');
+    }
+  }
+});
+
+test('a drive up the mountain road before skiing is not counted as a lift', () => {
+  const d = S.syntheticDay({ seed: 2 });
+  const start = d.fixes[0];
+  const before = [{ t: start.t - 3000, lat: start.lat + 0.05, lon: start.lon, alt: start.alt - 500, spd: 0, hacc: 4, vacc: 3 }];
+  S.appendDrive(before, { seed: 4, uphill: true, drop: 500, highwayMinutes: 0 });
+  const shift = start.t - 1 - before[before.length - 1].t;
+  const pre = before.map(f => Object.assign({}, f, { t: f.t + shift }));
+  const T = E.analyze(S.degrade(pre.concat(d.fixes), { seed: 3, altSigma: 5 })).totals;
+  assert.equal(T.lifts, d.truth.lifts);
+  assert.equal(T.runs, d.truth.runs);
+  near(T.liftVertical, d.truth.liftVertical, 0.03, 'lift vertical');
+});
+
 test('an hour standing still, indoors and out, produces no runs, lifts or distance', () => {
   const clean = [];
   for (let i = 0; i < 3600; i++) clean.push({ t: 1.7e9 + i, lat: 44.1, lon: -110.7, alt: 1200, spd: 0, inside: i > 1200 && i < 3000 });
@@ -112,6 +141,13 @@ test('an hour standing still, indoors and out, produces no runs, lifts or distan
     assert.equal(res.totals.skiDistance, 0);
     assert.equal(res.totals.skiVertical, 0);
   }
+});
+
+test('a run ends where skiing ends, not at a noisy speed reading during lunch', () => {
+  const d = S.syntheticDay({ seed: 1 });
+  const res = E.analyze(S.degrade(d.fixes, { seed: 11, altSigma: 5 }));
+  // Lap 5 is followed by a 40-minute indoor break. No run or lift should span it.
+  for (const s of res.segments) assert.ok(s.elapsed < 20 * 60, `${s.type} ${s.number} lasted ${(s.elapsed / 60).toFixed(0)} min`);
 });
 
 test('a single bad speed reading does not set the top speed', () => {
@@ -151,6 +187,7 @@ test('summaries are JSON-safe and series respects its point budget', () => {
   const res = E.analyze(d.fixes);
   const sum = JSON.parse(JSON.stringify(E.summarize(res)));
   assert.equal(sum.runs, 9);
+  assert.equal(sum.drives, 0);
   assert.equal(sum.engine, E.ENGINE_VERSION);
   const ser = E.series(res, 500);
   assert.ok(ser.t.length <= 500 && ser.t.length > 400);
@@ -170,10 +207,27 @@ test('CSV round trip, including the separate MSL column', () => {
   assert.equal(back.length, 2);
   assert.equal(back[0].t, 1700000000.25);
   assert.equal(back[0].pres, 853.21);
-  assert.equal(back[0].ell, undefined);
+  // The first fix has no sea-level value, so it is levelled by the gap seen on the second.
+  assert.equal(back[0].ell, 2210.55);
+  assert.ok(Math.abs(back[0].alt - (2210.55 + (2222.2 - 2210.45))) < 1e-9);
   assert.equal(back[1].alt, 2222.2);  // MSL wins as the working altitude
   assert.equal(back[1].ell, 2210.45); // receiver value is kept
   assert.ok(Number.isNaN(back[1].pres));
+});
+
+test('fixes without a sea-level altitude are levelled to the ones with it', () => {
+  // 20 fixes on flat ground at 2000 m: the middle six lack the sea-level column,
+  // so their altitude column holds the receiver's ellipsoid height, 31 m lower.
+  const lines = ['#skitracker v1'];
+  for (let i = 0; i < 20; i++) {
+    const gap = i >= 7 && i < 13;
+    lines.push([1700000000 + i, 44.1, -110.7, (1969).toFixed(2), '', 2, 4, 3, '', '', gap ? '' : (2000).toFixed(2)].join(','));
+  }
+  const fx = F.parseCsv(lines.join('\n'));
+  assert.deepEqual(fx.map(f => f.alt), new Array(20).fill(2000));
+  // A log with no sea-level column at all is left as it is.
+  const raw = F.parseCsv('1,44,-110,1969,,2,4,3\n2,44,-110,1970,,2,4,3');
+  assert.deepEqual(raw.map(f => f.alt), [1969, 1970]);
 });
 
 test('CSV parser skips comments, blank and truncated lines', () => {
@@ -195,6 +249,24 @@ test('GPX round trip keeps time, position, elevation and speed', () => {
   assert.ok(Math.abs(back.fixes[i].alt - d.fixes[i].alt) < 0.01);
   assert.ok(Math.abs(back.fixes[i].spd - d.fixes[i].spd) < 0.01);
   assert.equal(E.analyze(back.fixes).totals.runs, 1);
+});
+
+test('KML export: one placemark per run and lift, clamped to the ground', () => {
+  const d = S.syntheticDay({ seed: 1, laps: 'AB' });
+  const res = E.analyze(d.fixes);
+  const kml = F.toKml({ note: 'Test & Hill' }, res, {
+    title: (s) => (s.type === 'run' ? 'Run ' : 'Lift ') + s.number + ' <x>',
+    runColour: (s) => s.number === 2 ? '#000000' : null
+  });
+  assert.match(kml, /^<\?xml/);
+  assert.match(kml, /<name>Test &amp; Hill<\/name>/);
+  assert.equal((kml.match(/<Placemark>/g) || []).length, 4);
+  assert.equal((kml.match(/<altitudeMode>clampToGround<\/altitudeMode>/g) || []).length, 4);
+  assert.match(kml, /<name>Run 1 &lt;x&gt;<\/name>/);
+  assert.match(kml, /<color>ffff7b2f<\/color>/); // #2f7bff as aabbggrr
+  assert.match(kml, /<color>ff000000<\/color>/);
+  const first = /<coordinates>([^<]+)<\/coordinates>/.exec(kml)[1].split(' ')[0].split(',').map(Number);
+  assert.ok(Math.abs(first[1] - 44.1) < 0.1 && Math.abs(first[0] + 110.7) < 0.1);
 });
 
 test('GPX without speed: speed is derived from positions', () => {

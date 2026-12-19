@@ -5,6 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * Where recorded and imported days live on disk.
@@ -13,6 +15,11 @@ import java.io.RandomAccessFile
  *
  *     files/tracks/<id>.csv    the fix log, one GPS fix per line, append-only
  *     files/tracks/<id>.json   metadata: name, place, time zone, cached summary
+ *
+ * and optionally extra data the page keeps with a day, such as the trail
+ * map used to rate its runs:
+ *
+ *     files/tracks/<id>.<name>.json
  *
  * Plain files were chosen over a database on purpose. The recorder only ever
  * appends a line, so a crash or a dead battery can cost at most the last
@@ -129,10 +136,73 @@ class TrackStore(context: Context) {
         return id
     }
 
-    /** Remove a track's files. */
+    /** Remove a track's files, extra data included. */
     fun delete(id: String) {
         csvFile(id).delete()
         metaFile(id).delete()
+        val prefix = checked(id) + "."
+        dir.listFiles()?.forEach { f ->
+            val middle = f.name.removePrefix(prefix).removeSuffix(".json")
+            if (f.name.startsWith(prefix) && f.name.endsWith(".json") && AUX_PATTERN.matches(middle)) f.delete()
+        }
+    }
+
+    /** An extra data file kept with a track. Throws if the id or name is not safe. */
+    private fun auxFile(id: String, name: String): File {
+        require(AUX_PATTERN.matches(name)) { "Invalid data name" }
+        return File(dir, checked(id) + "." + name + ".json")
+    }
+
+    /** Extra data kept with a track, or an empty string if there is none. */
+    fun readAux(id: String, name: String): String {
+        val f = auxFile(id, name)
+        return if (f.exists()) f.readText() else ""
+    }
+
+    /**
+     * Keep extra data with a track, replacing any earlier copy. Only for days
+     * that exist, and only up to [MAX_AUX_BYTES]. Written aside and renamed
+     * into place, like the metadata.
+     */
+    fun writeAux(id: String, name: String, text: String) {
+        val target = auxFile(id, name)
+        require(csvFile(id).exists()) { "No such track" }
+        require(text.length <= MAX_AUX_BYTES) { "Data too large" }
+        val tmp = File(dir, target.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * The recorded day that started on the same calendar day as [timeMs], in
+     * the phone's current time zone, or null. Used to carry on with that day
+     * when recording starts again (after lunch, say). The latest one wins if
+     * there are several.
+     */
+    fun recordedDayOf(timeMs: Long): String? {
+        val zone = TimeZone.getDefault()
+        fun dayOf(ms: Long): Long {
+            val c = Calendar.getInstance(zone).apply { timeInMillis = ms }
+            return c.get(Calendar.YEAR) * 1000L + c.get(Calendar.DAY_OF_YEAR)
+        }
+        val today = dayOf(timeMs)
+        var best: String? = null
+        var bestStart = Long.MIN_VALUE
+        val all = list()
+        for (i in 0 until all.length()) {
+            val m = all.getJSONObject(i)
+            if (m.optString("source") != "recorded") continue
+            val start = m.optLong("startMs", 0L)
+            if (start <= 0L || start > timeMs || dayOf(start) != today) continue
+            if (start > bestStart) {
+                bestStart = start
+                best = m.getString("id")
+            }
+        }
+        return best
     }
 
     companion object {
@@ -142,6 +212,12 @@ class TrackStore(context: Context) {
 
         /** Ids become file names, so only a conservative character set is allowed. */
         val ID_PATTERN = Regex("[A-Za-z0-9_-]{1,64}")
+
+        /** Names of extra data files: lower-case letters only, so they cannot clash with ids or each other. */
+        val AUX_PATTERN = Regex("[a-z]{1,16}")
+
+        /** Largest extra data file the page may store with a day (characters). */
+        private const val MAX_AUX_BYTES = 8 * 1024 * 1024
 
         /** First line of every fix log the app records. The parser skips lines starting with '#'. */
         const val CSV_HEADER = "#skitracker v1 t,lat,lon,alt,brg,spd,hacc,vacc,sacc,pres,msl"

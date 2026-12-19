@@ -3,6 +3,15 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// -PskiTrackerTestHooks=true: the build the emulator test installs (see
+// MainActivity.handleDebugIntent). Never the APK people install.
+val testHooks = project.findProperty("skiTrackerTestHooks") == "true"
+
+// The release key is kept outside the repository. CI decodes it from a
+// repository secret into a temporary file and passes its path and password
+// here through the environment (see .github/workflows/build.yml).
+val releaseKeystore: String? = System.getenv("SIGNING_KEYSTORE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "io.github.jsimmo45.skitracker"
     compileSdk = 35
@@ -21,7 +30,7 @@ android {
         // Test hooks let an automated test start and stop a recording through
         // an intent. They are compiled in only for the build the emulator
         // test uses (-PskiTrackerTestHooks=true), never for the APK you install.
-        resValue("bool", "test_hooks", (project.findProperty("skiTrackerTestHooks") == "true").toString())
+        resValue("bool", "test_hooks", testHooks.toString())
     }
 
     signingConfigs {
@@ -29,14 +38,43 @@ android {
         // the Android tools would otherwise generate. Android refuses to
         // install an update signed with a different key from the installed
         // copy, so every build, on any machine, has to use the same one.
-        // The password is the Android tools' own well-known debug password.
-        // This is a debug key: fine for installing your own builds, not for
-        // distributing the app to other people.
+        // The password is the Android tools' own well-known debug password,
+        // so this key signs only test builds, never the APK people install.
         getByName("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+        }
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("SIGNING_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "skitracker"
+                keyPassword = System.getenv("SIGNING_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            // Shrink and optimise the code. proguard-rules.pro keeps the
+            // methods the page calls by name.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // The test build is a release build too, so the emulator test
+            // checks the shrunk code that ships, but it is signed with the
+            // shared debug key (-PsignWithDebugKey=true) and is debuggable so
+            // the test can read the app's files. Without a key in the
+            // environment the release APK comes out unsigned.
+            signingConfig = if (project.findProperty("signWithDebugKey") == "true") {
+                signingConfigs.getByName("debug")
+            } else {
+                signingConfigs.findByName("release")
+            }
+            isDebuggable = testHooks
         }
     }
 

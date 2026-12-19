@@ -73,6 +73,9 @@
      *  Slower than this is shuffling or walking, not sliding; counting it
      *  would dilute ski time and average speed. */
     skiMoveSpeed: 1.5,
+    /** Continuous movement must last this long (s) to mark where a run or
+     *  lift starts or ends. */
+    sustainSeconds: 5,
     /** A step between fixes longer than this (s) is a recording gap, not travel. */
     maxGap: 20,
     /** A speed sample may exceed the median of its neighbours by at most this
@@ -85,6 +88,29 @@
     dopplerDistance: true,
     /** Horizontal baseline (m) over which slope angle is measured. */
     slopeWindow: 50,
+    /** Driving. A descent or climb is treated as a car ride, not a run or a
+     *  lift, when it is gentle (vertical / distance below driveMaxGrade) and
+     *  its median moving speed is at or above driveMedianSpeed (m/s). Skiing
+     *  a slope that gentle cannot hold that speed for most of a run. */
+    driveMaxGrade: 0.08,
+    driveMedianSpeed: 11,
+    /** Climbs: lifts are steep and slow, roads are gentle. A climb gentler
+     *  than this grade with a median speed at or above driveClimbSpeed
+     *  (m/s) is a car, whatever its other numbers. */
+    driveClimbMaxGrade: 0.12,
+    driveClimbSpeed: 8,
+    /** Stretches of driving inside a leg are found with a sliding window of
+     *  this many seconds: averaging driveMedianSpeed or more over the window
+     *  on a grade below driveMaxGrade marks the window as driving. This is
+     *  what separates the last run from a drive that carries on downhill
+     *  from the bottom of it. */
+    driveWindow: 120,
+    /** Any leg holding at least driveFastSpeed (m/s, about 67 mph) for
+     *  driveFastSeconds in a row is a car. */
+    driveFastSpeed: 30,
+    driveFastSeconds: 20,
+    /** A stretch of driving shorter than this (m) is not reported. */
+    minDriveDistance: 300,
     /** A descent must cover at least this much ground (m) at skiing speed to
      *  count as a run. */
     minRunDistance: 100,
@@ -543,12 +569,28 @@
     var thr = down ? o.skiMoveSpeed : o.moveSpeed;
     var dist = 0, dist3 = 0, moving = 0, maxV = 0, maxAlt = -Infinity, minAlt = Infinity;
     var firstMove = -1, lastMove = -1, i;
+    var speeds = [], fastRun = 0, fastStart = -1;
+    // Start and end of the leg's real movement: the first and last stretch of
+    // at least sustainSeconds of continuous movement. A lone noisy speed
+    // reading while standing in a lodge must not stretch a run across lunch.
+    var streakFrom = -1, firstSus = -1, lastSus = -1;
     for (i = i0; i <= i1; i++) {
       if (fx[i].sa > maxAlt) maxAlt = fx[i].sa;
       if (fx[i].sa < minAlt) minAlt = fx[i].sa;
       if (fx[i].v > maxV) maxV = fx[i].v;
+      // Longest unbroken stretch at motorway speed.
+      if (fx[i].v >= o.driveFastSpeed && (fastStart < 0 || fx[i].t - fx[i - 1].t <= 3)) {
+        if (fastStart < 0) fastStart = i;
+        if (fx[i].t - fx[fastStart].t > fastRun) fastRun = fx[i].t - fx[fastStart].t;
+      } else fastStart = -1;
       if (i === i0) continue;
-      if (g.dt[i] > o.maxGap || Math.max(fx[i].v, fx[i - 1].v) < thr) continue;
+      if (g.dt[i] > o.maxGap || Math.max(fx[i].v, fx[i - 1].v) < thr) { streakFrom = -1; continue; }
+      if (streakFrom < 0) streakFrom = i - 1;
+      if (fx[i].t - fx[streakFrom].t >= o.sustainSeconds) {
+        if (firstSus < 0) firstSus = streakFrom;
+        lastSus = i;
+      }
+      speeds.push(fx[i].v);
       var dz = fx[i].sa - fx[i - 1].sa;
       dist += g.d[i];
       dist3 += Math.sqrt(g.d[i] * g.d[i] + dz * dz);
@@ -566,6 +608,7 @@
         if (ang > maxSlope) maxSlope = ang;
       }
     }
+    if (firstSus >= 0) { firstMove = firstSus; lastMove = lastSus; }
     var tStart = firstMove >= 0 ? fx[firstMove].t : fx[i0].t;
     var tEnd = lastMove >= 0 ? fx[lastMove].t : fx[i1].t;
     return {
@@ -585,8 +628,65 @@
       maxSpeed: maxV,
       avgSpeed: moving > 0 ? dist / moving : 0,
       maxSlope: maxSlope,
+      medianSpeed: speeds.length ? medianOf(speeds) : 0,
+      fastSeconds: fastRun,
       open: false
     };
+  }
+
+  /**
+   * Flag the fixes recorded while driving.
+   *
+   * Slides a window of opts.driveWindow seconds along the day. A window in
+   * which the average speed is at least opts.driveMedianSpeed and the
+   * altitude changes by less than opts.driveMaxGrade of the ground covered
+   * is driving, and so is any stretch of opts.driveFastSeconds at
+   * opts.driveFastSpeed or more. No skier holds 25 mph for two minutes on
+   * ground that gentle.
+   *
+   * @param {Array<Object>} fx fixes carrying v, sa and cum
+   * @param {Object} o resolved options
+   * @returns {Uint8Array} 1 for fixes inside a stretch of driving
+   */
+  function markDriving(fx, o) {
+    var n = fx.length, mark = new Int32Array(n + 1), out = new Uint8Array(n);
+    var j = 0, i, fastFrom = -1;
+    for (i = 0; i < n; i++) {
+      while (j < i && fx[i].t - fx[j + 1].t >= o.driveWindow) j++;
+      var span = fx[i].t - fx[j].t;
+      if (span >= o.driveWindow * 0.9 && span <= o.driveWindow * 1.5) {
+        var ground = fx[i].cum - fx[j].cum;
+        if (ground / span >= o.driveMedianSpeed && Math.abs(fx[i].sa - fx[j].sa) < o.driveMaxGrade * ground) {
+          mark[j]++; mark[i + 1]--;
+        }
+      }
+      if (fx[i].v >= o.driveFastSpeed && (fastFrom < 0 || fx[i].t - fx[i - 1].t <= 3)) {
+        if (fastFrom < 0) fastFrom = i;
+        if (fx[i].t - fx[fastFrom].t >= o.driveFastSeconds) { mark[fastFrom]++; mark[i + 1]--; }
+      } else fastFrom = -1;
+    }
+    var run = 0;
+    for (i = 0; i < n; i++) { run += mark[i]; out[i] = run > 0 ? 1 : 0; }
+    return out;
+  }
+
+  /**
+   * Decide whether a leg was travelled by car rather than on skis or a lift.
+   *
+   * Recording often runs on into the drive home, and a mountain road gives
+   * the same altitude shape as a run or a lift. What separates them is grade
+   * against speed: a road is much gentler than a ski run or a lift line, yet
+   * travelled faster than gravity can carry a skier down a slope that gentle.
+   *
+   * @param {Object} s segment record from legStats
+   * @param {Object} o resolved options
+   * @returns {boolean}
+   */
+  function isDrive(s, o) {
+    if (s.fastSeconds >= o.driveFastSeconds) return true;
+    var grade = s.vertical / Math.max(s.distance, 1);
+    if (s.type === 'run') return grade < o.driveMaxGrade && s.medianSpeed >= o.driveMedianSpeed;
+    return grade < o.driveClimbMaxGrade && s.medianSpeed >= o.driveClimbSpeed;
   }
 
   /**
@@ -603,14 +703,16 @@
    *   fixes     cleaned fixes, each with v (filtered speed), sa (smoothed
    *             altitude), cum (cumulative moving distance) and seg (index
    *             into segments, or -1)
-   *   segments  runs and lifts in time order. Fields: type ('run'|'lift'),
+   *   segments  runs, lifts and drives in time order. Fields: type
+   *             ('run'|'lift'|'drive'),
    *             number (1-based within its type), i0/i1 (fix indices of the
    *             peak and valley), a0/a1 (first/last moving fix),
    *             tStart/tEnd (times of a0/a1), elapsed, moving (s),
    *             distance (horizontal m), distance3d, displacement (straight
    *             line, m), vertical (m, positive),
    *             startAlt/endAlt/maxAlt/minAlt, maxSpeed, avgSpeed (m/s),
-   *             maxSlope (degrees), open
+   *             maxSlope (degrees), medianSpeed (m/s, moving samples),
+   *             fastSeconds (longest stretch at motorway speed), open
    *   totals    day summary; see the totals block below
    */
   function analyze(fixes, opts) {
@@ -619,7 +721,7 @@
     var segments = [];
     var n = fx.length;
     var i, k;
-    var altSource = 'gps', R = o.reversal;
+    var altSource = 'gps', R = o.reversal, g = null;
     if (n >= 2) {
       fillSpeed(fx, o);
       altSource = smoothAltitude(fx, o).source;
@@ -627,33 +729,68 @@
       // already-filtered altitude. Callers that know better (an import from
       // an app that filtered its own track) pass opts.filtered.
       R = altSource === 'baro' || o.filtered ? o.reversal : o.reversalGps;
-      var g = stepGeometry(fx, o);
+      g = stepGeometry(fx, o);
       var tp = turningPoints(fx, R);
       var pts = tp.points.slice();
       // The stretch before the first turning point is a leg too if it is big
       // enough (recording that starts at the top of a run has no earlier peak).
       if (pts.length && pts[0] !== 0 && Math.abs(fx[pts[0]].sa - fx[0].sa) >= R) pts.unshift(0);
+      var driving = markDriving(fx, o);
       for (k = 0; k + 1 < pts.length; k++) {
         var isTail = k + 2 === pts.length && tp.tailOpen;
-        var vert = Math.abs(fx[pts[k + 1]].sa - fx[pts[k]].sa);
-        if (vert < R) continue; // unconfirmed tail that has not grown enough yet
-        var s = legStats(fx, g, pts[k], pts[k + 1], o);
-        if (s.type === 'run' && s.distance < o.minRunDistance) continue;
-        if (s.type === 'lift') {
-          // A lift carries you somewhere: it ends well away from where it
-          // began, and the ground covered while moving accounts for that. A
-          // receiver wandering indoors satisfies neither.
-          if (s.displacement < Math.max(o.minLiftDisplacement, o.minLiftRunout * s.vertical)) continue;
-          if (s.distance < o.minLiftRunout * s.displacement) continue;
+        if (Math.abs(fx[pts[k + 1]].sa - fx[pts[k]].sa) < R) continue; // unconfirmed tail that has not grown enough yet
+        // A leg can hold both skiing and driving (the last run, then the car
+        // carrying on downhill from the base). Cut it where that changes and
+        // judge each piece on its own.
+        var from = pts[k];
+        for (i = pts[k] + 1; i <= pts[k + 1] + 1; i++) {
+          if (i <= pts[k + 1] && driving[i] === driving[from]) continue;
+          var to = i - 1;
+          var piece = addPiece(from, to, !!driving[from]);
+          if (piece) piece.open = !!(isTail && o.live && to === pts[k + 1]);
+          from = i;
         }
-        s.open = !!(isTail && o.live);
-        segments.push(s);
       }
     }
-    var runNo = 0, liftNo = 0;
+
+    /**
+     * Turn part of a leg into a segment, or drop it if it is too small to be
+     * one. Returns the segment added (or extended), or null.
+     */
+    function addPiece(a, b, isDriving) {
+      if (b <= a) return null;
+      var s = legStats(fx, g, a, b, o);
+      if (isDriving || isDrive(s, o)) {
+        s.type = 'drive';
+        var prev = segments[segments.length - 1];
+        if (prev && prev.type === 'drive' && prev.i1 >= a - 1) {
+          // Consecutive stretches of driving become one segment.
+          var merged = legStats(fx, g, prev.i0, b, o);
+          merged.type = 'drive';
+          segments[segments.length - 1] = merged;
+          return merged;
+        }
+        if (s.distance < o.minDriveDistance) return null;
+        segments.push(s);
+        return s;
+      }
+      if (s.vertical < R) return null;
+      if (s.type === 'run' && s.distance < o.minRunDistance) return null;
+      if (s.type === 'lift') {
+        // A lift carries you somewhere: it ends well away from where it
+        // began, and the ground covered while moving accounts for that. A
+        // receiver wandering indoors satisfies neither.
+        if (s.displacement < Math.max(o.minLiftDisplacement, o.minLiftRunout * s.vertical)) return null;
+        if (s.distance < o.minLiftRunout * s.displacement) return null;
+      }
+      segments.push(s);
+      return s;
+    }
+    var runNo = 0, liftNo = 0, driveNo = 0;
     for (i = 0; i < n; i++) fx[i].seg = -1;
     for (k = 0; k < segments.length; k++) {
-      segments[k].number = segments[k].type === 'run' ? ++runNo : ++liftNo;
+      var ty = segments[k].type;
+      segments[k].number = ty === 'run' ? ++runNo : ty === 'lift' ? ++liftNo : ++driveNo;
       // Tag only the stretch actually travelled. A leg runs from peak to
       // valley, and the time spent standing at either end (a lift queue, lunch
       // at the top) belongs to neither the run nor the lift when drawn.
@@ -661,7 +798,7 @@
     }
 
     var T = {
-      runs: runNo, lifts: liftNo,
+      runs: runNo, lifts: liftNo, drives: driveNo, driveDistance: 0,
       skiVertical: 0, liftVertical: 0,
       skiDistance: 0, liftDistance: 0,
       skiTime: 0, liftTime: 0,
@@ -678,8 +815,10 @@
         T.skiVertical += sg.vertical; T.skiDistance += sg.distance; T.skiTime += sg.moving;
         if (sg.maxSpeed > T.maxSpeed) T.maxSpeed = sg.maxSpeed;
         if (sg.maxSlope > T.maxSlope) T.maxSlope = sg.maxSlope;
-      } else {
+      } else if (sg.type === 'lift') {
         T.liftVertical += sg.vertical; T.liftDistance += sg.distance; T.liftTime += sg.moving;
+      } else {
+        T.driveDistance += sg.distance;
       }
     }
     T.avgSkiSpeed = T.skiTime > 0 ? T.skiDistance / T.skiTime : 0;
@@ -699,7 +838,7 @@
    * @returns {Object} plain JSON-safe object
    */
   function summarize(result) {
-    var T = result.totals, out = {}, keys = ['runs', 'lifts', 'skiVertical', 'liftVertical', 'skiDistance',
+    var T = result.totals, out = {}, keys = ['runs', 'lifts', 'drives', 'skiVertical', 'liftVertical', 'skiDistance',
       'liftDistance', 'skiTime', 'liftTime', 'maxSpeed', 'avgSkiSpeed', 'maxSlope', 'maxAlt', 'minAlt',
       'tStart', 'tEnd', 'elapsed', 'fixes', 'altSource'];
     for (var i = 0; i < keys.length; i++) {
@@ -738,7 +877,7 @@
    * Bump when a change to the analysis would alter stored summaries, so the
    * app knows to recompute them.
    */
-  var ENGINE_VERSION = 1;
+  var ENGINE_VERSION = 2;
 
   return {
     DEFAULTS: DEFAULTS,
@@ -751,6 +890,7 @@
     _cleanFixes: cleanFixes,
     _turningPoints: turningPoints,
     _baroAltitude: baroAltitude,
+    _isDrive: isDrive,
     _withDefaults: withDefaults
   };
 });

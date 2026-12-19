@@ -2,8 +2,8 @@
  * Ski Tracker user interface.
  *
  * One page, four views (Record, Days, one Day, Settings). All numbers come
- * from engine.js; this file only fetches fixes through the bridge, asks the
- * engine to analyse them, and draws the result.
+ * from engine.js and trails.js; this file fetches fixes through the bridge,
+ * asks them to analyse, and draws the result.
  *
  * The page talks to the phone through `window.Android`, a small object the
  * Android app injects (see JsBridge.kt). When that object is missing, as in a
@@ -15,6 +15,7 @@
 
   var E = window.SkiEngine;
   var F = window.SkiFormats;
+  var TR = window.SkiTrails;
 
   // ------------------------------------------------------------------ settings
 
@@ -106,6 +107,19 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // ------------------------------------------------------------------ trail difficulty labels
+
+  var LEVEL_NAME = {
+    green: 'Green', blue: 'Blue', black: 'Black', double: 'Double black',
+    freeride: 'Off-piste', none: 'Not on a mapped trail'
+  };
+
+  /** The North American trail sign for a level, drawn in CSS (see .lvl in style.css). */
+  function sign(level) {
+    if (!level || !LEVEL_NAME[level]) return '';
+    return '<span class="lvl ' + level + '" role="img" aria-label="' + esc(LEVEL_NAME[level]) + '"></span>';
+  }
+
   // ------------------------------------------------------------------ bridge
 
   /**
@@ -123,6 +137,8 @@
       read: function (id) { return A.readTrack(id); },
       tail: function (id, from) { return JSON.parse(A.readTrackTail(id, String(from))); },
       writeMeta: function (id, meta) { A.writeMeta(id, JSON.stringify(meta)); },
+      readAux: function (id, name) { return A.readAux(id, name); },
+      writeAux: function (id, name, text) { A.writeAux(id, name, text); },
       create: function (meta, csv) { return A.createTrack(JSON.stringify(meta), csv); },
       remove: function (id) { A.deleteTrack(id); },
       saveFile: function (name, mime, base64) { A.saveFile(name, mime, base64); },
@@ -136,13 +152,13 @@
    *
    * Tracks live in memory. "Recording" replays window.__demoCsv (a fix log)
    * at many times real speed, which is enough to exercise the live screen.
-   * Tracks listed in window.__seedTracks ({meta, csv}) are present from the
-   * start.
+   * Tracks listed in window.__seedTracks ({meta, csv, aux}) are present from
+   * the start.
    */
   function mockBridge() {
     var tracks = {};
     var rec = null;
-    (window.__seedTracks || []).forEach(function (s) { tracks[s.meta.id] = { meta: s.meta, csv: s.csv }; });
+    (window.__seedTracks || []).forEach(function (s) { tracks[s.meta.id] = { meta: s.meta, csv: s.csv, aux: s.aux || {} }; });
     function download(name, mime, base64) {
       var a = document.createElement('a');
       a.href = 'data:' + mime + ';base64,' + base64;
@@ -172,7 +188,7 @@
         var fixes = F.parseCsv(window.__demoCsv);
         var id = 'rec-' + Math.round(fixes[0].t);
         rec = { id: id, fixes: fixes, shown: 0, lines: ['#skitracker v1 demo'] };
-        tracks[id] = { meta: { id: id, name: '', note: '', source: 'recorded', startMs: fixes[0].t * 1000, tzOffsetMin: -new Date().getTimezoneOffset() }, csv: '' };
+        tracks[id] = { meta: { id: id, name: '', note: '', source: 'recorded', startMs: fixes[0].t * 1000, tzOffsetMin: -new Date().getTimezoneOffset() }, csv: '', aux: {} };
         var step = window.__demoStep || 40;
         rec.timer = setInterval(function () {
           var end = Math.min(rec.fixes.length, rec.shown + step);
@@ -190,9 +206,11 @@
         return { text: csv.substring(from), next: csv.length };
       },
       writeMeta: function (id, meta) { if (tracks[id]) tracks[id].meta = meta; },
+      readAux: function (id, name) { return tracks[id] && tracks[id].aux[name] ? tracks[id].aux[name] : ''; },
+      writeAux: function (id, name, text) { if (tracks[id]) tracks[id].aux[name] = text; },
       create: function (meta, csv) {
         if (tracks[meta.id]) return '';
-        tracks[meta.id] = { meta: meta, csv: csv };
+        tracks[meta.id] = { meta: meta, csv: csv, aux: {} };
         return meta.id;
       },
       remove: function (id) { delete tracks[id]; },
@@ -220,7 +238,7 @@
     days: [],               // track metadata, newest first
     season: null,           // starting year of the season shown on Days
     day: null,              // the day open in detail
-    busy: ''                // progress text for imports and re-analysis
+    busy: ''                // progress text for imports and background work
   };
   window.DEBUG_STATE = S;
 
@@ -254,6 +272,10 @@
   /**
    * Ask a question in a modal dialog.
    *
+   * Pressing Enter (the keyboard's Done or Go key) in a text field confirms,
+   * as it would in any form. A dialog without fields starts with Cancel
+   * focused, so a stray Enter never confirms a destructive action.
+   *
    * @param {Object} q title, body (plain text), fields [{name, label, value}],
    *   confirm (button label), danger (style the confirm button as destructive)
    * @returns {Promise<Object|null>} field values keyed by name, or null if dismissed
@@ -265,11 +287,16 @@
       if (q.body) html += '<p>' + esc(q.body) + '</p>';
       (q.fields || []).forEach(function (f) {
         html += '<label for="dlg-' + f.name + '">' + esc(f.label) + '</label>' +
-          '<input type="text" id="dlg-' + f.name + '" name="' + f.name + '" value="' + esc(f.value || '') + '" autocomplete="off">';
+          '<input type="text" id="dlg-' + f.name + '" name="' + f.name + '" value="' + esc(f.value || '') + '" autocomplete="off" enterkeyhint="done">';
       });
       html += '<div class="btn-row"><button class="btn" value="cancel" formnovalidate>Cancel</button>' +
         '<button class="btn ' + (q.danger ? 'danger' : 'primary') + '" value="ok">' + esc(q.confirm || 'OK') + '</button></div>';
       form.innerHTML = html;
+      Array.prototype.forEach.call(form.querySelectorAll('input[type="text"]'), function (input) {
+        input.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); dlg.close('ok'); }
+        });
+      });
       dlg.onclose = function () {
         if (dlg.returnValue !== 'ok') { resolve(null); return; }
         var out = {};
@@ -278,22 +305,26 @@
       };
       dlg.returnValue = '';
       dlg.showModal();
+      if (!(q.fields || []).length) form.querySelector('button[value="cancel"]').focus();
     });
   }
 
   /** Let the browser paint before carrying on with a long job. */
   function breathe() { return new Promise(function (r) { setTimeout(r, 0); }); }
 
-  /** UTF-8 text to base64, in chunks so large tracks do not overflow the call stack. */
-  function toBase64(text) {
-    var bytes = new TextEncoder().encode(text), bin = '';
+  function bytesToBase64(bytes) {
+    var bin = '';
     for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return window.btoa(bin);
   }
 
+  /** UTF-8 text to base64, in chunks so large tracks do not overflow the call stack. */
+  function toBase64(text) { return bytesToBase64(new TextEncoder().encode(text)); }
+
   // ------------------------------------------------------------------ navigation
 
   function show(view) {
+    if (S.view === 'day' && view !== 'day') { stopReplay(); destroyMap(); }
     S.view = view;
     ['record', 'days', 'day', 'settings'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
     var tab = view === 'day' ? 'days' : view;
@@ -322,8 +353,8 @@
    * @param {Array<Object>} segs engine segments (for run/lift type lookup)
    * @param {Object} opt offMin (UTC offset), axis (draw time axis), selected
    *   (segment index or -1), cursor (sample index or -1)
-   * @returns {?{x: function(number): number, t0: number, t1: number}} scale
-   *   helpers for hit-testing, or null if the canvas has no size yet
+   * @returns {?{t0: number, t1: number}} time range drawn, or null if the
+   *   canvas has no size yet
    */
   function drawProfile(canvas, ser, segs, opt) {
     var dpr = window.devicePixelRatio || 1;
@@ -390,7 +421,7 @@
         ctx.moveTo(X(ser.t[s]), Y(ser.alt[s]));
         for (k = s + 1; k <= e; k++) ctx.lineTo(X(ser.t[k]), Y(ser.alt[k]));
       }
-      ctx.setLineDash(type === 'lift' ? [5, 4] : []);
+      ctx.setLineDash(type === 'lift' ? [5, 4] : type === 'drive' ? [2, 3] : []);
       ctx.lineWidth = type === 'run' ? 2.4 : type === 'lift' ? (sp[2] === opt.selected ? 2.6 : 1.4) : 1.4;
       ctx.strokeStyle = type === 'run' ? COLORS.piste : type === 'lift' ? COLORS.ink : COLORS.idle;
       ctx.lineJoin = 'round';
@@ -403,7 +434,7 @@
     ctx.beginPath(); ctx.moveTo(0, base + 0.5); ctx.lineTo(w, base + 0.5); ctx.stroke();
     if (opt.axis) {
       ctx.font = '600 11.5px Archivo, system-ui, sans-serif';
-      ctx.fillStyle = COLORS.ink2; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
       [[vertNum(realHi) + ' ' + units().vertUnit, 12], [vertNum(realLo) + ' ' + units().vertUnit, base - 5]].forEach(function (lab) {
         var tw = ctx.measureText(lab[0]).width;
         ctx.fillStyle = 'rgba(255,255,255,0.86)';
@@ -422,7 +453,7 @@
       ctx.fillStyle = '#fff'; ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 2;
       ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
-    return { x: X, t0: t0, t1: t1 };
+    return { t0: t0, t1: t1 };
   }
 
   // ------------------------------------------------------------------ Record view
@@ -441,8 +472,8 @@
       }
       if (tail && ok(tail.next)) L.offset = tail.next;
     }
-    // Re-analysing a full day takes tens of milliseconds, so do it every few
-    // seconds, not every tick.
+    // Re-analysing a full day takes about a tenth of a second, so do it
+    // every few seconds, not every tick.
     var every = L.fixes.length > 15000 ? 10 : 5;
     if (L.analysed < 0 || L.fixes.length - L.analysed >= every) {
       L.result = E.analyze(L.fixes, analyseOpts(null, true));
@@ -472,11 +503,12 @@
   }
 
   function seasonTotals(year) {
-    var T = { days: 0, vert: 0, dist: 0, top: 0, runs: 0 };
+    var T = { days: 0, vert: 0, dist: 0, top: 0, runs: 0, tally: {}, rated: 0 };
     S.days.forEach(function (m) {
       if (!m.summary || seasonOf(startSeconds(m), offsetOf(m)) !== year) return;
       T.days++; T.vert += m.summary.skiVertical || 0; T.dist += m.summary.skiDistance || 0;
       T.runs += m.summary.runs || 0; T.top = Math.max(T.top, m.summary.maxSpeed || 0);
+      if (trailsCurrent(m)) { TR.addTally(T.tally, m.trails.tally); T.rated++; }
     });
     return T;
   }
@@ -537,14 +569,17 @@
   function tick() {
     var st;
     try { st = Bridge.getState(); } catch (e) { console.warn('getState failed', e); return; }
-    var ended = S.native && S.native.recording && !st.recording;
+    var ended = S.native && S.native.recording && !st.recording ? S.native.trackId : null;
     S.native = st;
     if (ended) {
-      // The recording stopped without the page's Stop button (the service was
-      // stopped from outside, or the system ended it). The day is on disk
-      // either way; pick it up and summarise it.
+      // The recording stopped without the page's Stop button (the recorder
+      // was stopped from outside, or the system ended it). The day is on
+      // disk either way: summarise it again, since it may have continued an
+      // earlier recording from the same day.
       S.live = { id: null, offset: 0, fixes: [], result: null, analysed: -1, mode: '', confirm: false };
       refreshDays();
+      var m = findMeta(ended);
+      if (m) { delete m.summary; delete m.trails; }
       ensureSummaries().then(function () { S.live.mode = ''; if (S.view === 'days') renderDays(); });
     }
     if (S.view !== 'record') return;
@@ -585,11 +620,13 @@
     Bridge.stop();
     S.live.mode = '';
     if (!id) { tick(); return; }
+    refreshDays();
+    var meta = findMeta(id);
     try {
-      var meta = findMeta(id) || refreshDays() && findMeta(id);
       if (meta && S.live.fixes.length > 1) {
         var res = E.analyze(F.parseCsv(Bridge.read(id)), analyseOpts(meta, false));
         meta.summary = E.summarize(res);
+        delete meta.trails;
         Bridge.writeMeta(id, meta);
       }
     } catch (e) { console.warn('could not summarise finished day', e); }
@@ -612,21 +649,28 @@
     return true;
   }
 
+  function isLive(m) { return !!(S.native && S.native.recording && S.native.trackId === m.id); }
+
   /**
    * Compute summaries for tracks that lack one or were summarised by an older
-   * engine. One track per turn of the event loop, so the list stays responsive.
+   * engine, then look up trail ratings for days that lack them. One track per
+   * turn of the event loop, so the list stays responsive.
    */
   var summarising = false;
   function ensureSummaries() {
     if (summarising) return Promise.resolve();
     var todo = S.days.filter(function (m) {
-      return (!m.summary || m.summary.engine !== E.ENGINE_VERSION) && !(S.native && S.native.recording && S.native.trackId === m.id);
+      return (!m.summary || m.summary.engine !== E.ENGINE_VERSION) && !isLive(m);
     });
-    if (!todo.length) return Promise.resolve();
+    if (!todo.length) return ensureTrails();
     summarising = true;
     var done = 0;
     var next = function () {
-      if (!todo.length) { summarising = false; S.busy = ''; if (S.view === 'days') renderDays(); return Promise.resolve(); }
+      if (!todo.length) {
+        summarising = false; S.busy = '';
+        if (S.view === 'days') renderDays();
+        return ensureTrails();
+      }
       var m = todo.shift();
       S.busy = 'Analysing ' + (++done) + ' of ' + (done + todo.length);
       if (S.view === 'days') renderDays();
@@ -669,17 +713,24 @@
       ['Days', String(T.days)], ['Runs', nf0.format(T.runs)],
       ['Vertical', vertNum(T.vert), u.vertUnit], ['Distance', distNum(T.dist), u.distUnit],
       ['Top speed', speedNum(T.top), u.speedUnit]
-    ]) + '</section><ul class="daylist">';
+    ]) + '</section>';
+    if (T.rated) {
+      var missing = T.days - T.rated;
+      html += '<section class="block"><h2>Runs by difficulty</h2>' + levelTable(T.tally) +
+        (missing ? '<p class="note">' + missing + (missing === 1 ? ' day has' : ' days have') + ' no trail ratings yet. They are looked up when the phone is online.</p>' : '') +
+        '</section>';
+    }
+    html += '<ul class="daylist">';
     S.days.forEach(function (m) {
       var t = startSeconds(m), off = offsetOf(m);
       if (seasonOf(t, off) !== S.season) return;
-      var sm = m.summary, live = S.native && S.native.recording && S.native.trackId === m.id;
+      var sm = m.summary, live = isLive(m);
       var place = m.note || m.name || (m.source === 'recorded' ? 'Recorded day' : 'Imported day');
       var line2 = live ? 'Recording now' : !sm ? 'Not analysed yet' :
         nf0.format(sm.runs || 0) + (sm.runs === 1 ? ' run' : ' runs') + ', ' + distNum(sm.skiDistance) + ' ' + u.distUnit + ', top ' + speedNum(sm.maxSpeed) + ' ' + u.speedUnit;
       html += '<li><button type="button" data-day="' + esc(m.id) + '">' +
         '<span class="date">' + esc(dateShort(t, off)) + (place ? ' <span class="where">' + esc(place) + '</span>' : '') + '</span>' +
-        '<span class="vert">' + (sm ? vertNum(sm.skiVertical) : '–') + '<small>' + u.vertUnit + ' vertical</small></span>' +
+        '<span class="vert">' + (sm && !live ? vertNum(sm.skiVertical) : '–') + '<small>' + u.vertUnit + ' vertical</small></span>' +
         '<span class="place">' + esc(line2) + '</span></button></li>';
     });
     body.innerHTML = html + '</ul>';
@@ -702,6 +753,7 @@
         if (failed.length) msg += ', ' + failed.length + ' could not be read';
         toast(msg);
         if (failed.length) console.warn('import failures', failed);
+        ensureTrails();
         return Promise.resolve();
       }
       var file = list[i++];
@@ -726,9 +778,152 @@
     return next();
   }
 
-  // ------------------------------------------------------------------ Day view
+  // ------------------------------------------------------------------ trail ratings
 
-  var map = null, mapLayers = null;
+  /**
+   * Overpass servers to try, in order. The phone's app sends these requests
+   * itself with its own name (see MainActivity), because the main server
+   * turns away requests that do not identify the app making them.
+   */
+  var OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+
+  /** True when a day's stored trail tally is up to date with the engine and the matcher. */
+  function trailsCurrent(m) {
+    return !!(m.trails && m.trails.tally && m.trails.v === TR.VERSION && m.trails.engine === E.ENGINE_VERSION);
+  }
+
+  /** Fetch with a time limit. */
+  function fetchWithin(url, ms) {
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(url, ctl ? { signal: ctl.signal } : {}).finally(function () { clearTimeout(timer); });
+  }
+
+  /**
+   * Download the trails around a day's runs, trying each server in turn.
+   * Resolves to trails.js's compact list; rejects if no server answered.
+   */
+  function downloadTrails(bbox) {
+    var q = TR.overpassQuery(bbox), i = 0, lastErr = null;
+    var attempt = function () {
+      if (i >= OVERPASS.length) return Promise.reject(lastErr || new Error('No trail server answered'));
+      var url = OVERPASS[i++] + '?data=' + encodeURIComponent(q);
+      return fetchWithin(url, 45000).then(function (r) {
+        if (!r.ok) throw new Error('Trail server answered ' + r.status);
+        return r.text();
+      }).then(function (text) {
+        var json;
+        try { json = JSON.parse(text); } catch (e) { throw new Error('Trail server sent no data'); }
+        if (json.remark && /error/i.test(json.remark) && !(json.elements || []).length) throw new Error(json.remark);
+        var trails = TR.parseOverpass(json);
+        console.info('trails fetched ' + trails.length + ' from ' + new URL(url).host);
+        return trails;
+      }).catch(function (e) { lastErr = e; console.warn('trail lookup failed', e && e.message); return attempt(); });
+    };
+    return attempt();
+  }
+
+  /**
+   * Trails for a day: from its stored copy if it has one, otherwise
+   * downloaded and stored with the day.
+   *
+   * @param {Object} meta the day
+   * @param {Object} result its analysis (for the area to look up)
+   * @param {boolean} allowNetwork false to use only a stored copy
+   * @returns {Promise<?Array<Object>>} null when there is no copy and the network is not allowed
+   */
+  function trailsForDay(meta, result, allowNetwork) {
+    var stored = '', bbox = TR.bboxOfRuns(result);
+    try { stored = Bridge.readAux(meta.id, 'trails'); } catch (e) { stored = ''; }
+    if (stored) {
+      try {
+        var data = JSON.parse(stored);
+        // A day can grow after its trails were stored (recording resumed
+        // after lunch, on another part of the mountain): the stored copy is
+        // used only if it covers every run.
+        if (data && data.v === 1 && Array.isArray(data.trails) && covers(data.bbox, bbox)) return Promise.resolve(data.trails);
+      } catch (e) { console.warn('stored trails unreadable', meta.id); }
+    }
+    if (!allowNetwork) return Promise.resolve(null);
+    if (!bbox) return Promise.resolve([]);
+    return downloadTrails(bbox).then(function (trails) {
+      try { Bridge.writeAux(meta.id, 'trails', JSON.stringify({ v: 1, fetchedAt: Date.now(), bbox: bbox, trails: trails })); } catch (e) { console.warn('could not store trails', e); }
+      return trails;
+    });
+  }
+
+  /** True if box a ({s, w, n, e}) contains box b; an empty b is covered by anything. */
+  function covers(a, b) {
+    if (!b) return true;
+    if (!a) return false;
+    return a.s <= b.s && a.w <= b.w && a.n >= b.n && a.e >= b.e;
+  }
+
+  /** Match a day's runs and keep the tally with the day, for season totals. */
+  function rateDay(meta, result, trails) {
+    var matches = TR.matchRuns(result, trails);
+    meta.trails = { v: TR.VERSION, engine: E.ENGINE_VERSION, tally: TR.tally(result, matches), count: trails.length };
+    try { Bridge.writeMeta(meta.id, meta); } catch (e) { console.warn('writeMeta failed', e); }
+    return matches;
+  }
+
+  /**
+   * Look up trail ratings, in the background, for days that have runs but
+   * no current ratings. One day at a time, a few seconds apart, to go easy
+   * on the free trail servers. Days whose trails are already stored are
+   * re-rated without the network.
+   */
+  var rating = false;
+  /** Days whose lookup failed in this session; retried on the next start or when the phone comes online. */
+  var trailsFailed = {};
+  function ensureTrails() {
+    if (rating) return Promise.resolve();
+    var todo = S.days.filter(function (m) {
+      return m.summary && m.summary.runs > 0 && !trailsCurrent(m) && !isLive(m) && !trailsFailed[m.id];
+    });
+    if (!todo.length) return Promise.resolve();
+    rating = true;
+    var n = 0, total = todo.length;
+    var next = function () {
+      if (!todo.length) {
+        rating = false; S.busy = '';
+        if (S.view === 'days') renderDays();
+        return Promise.resolve();
+      }
+      var m = todo.shift();
+      S.busy = 'Looking up trails ' + (++n) + ' of ' + total;
+      if (S.view === 'days') renderDays();
+      var result;
+      return breathe().then(function () {
+        result = E.analyze(F.parseCsv(Bridge.read(m.id)), analyseOpts(m, false));
+        return trailsForDay(m, result, navigator.onLine !== false);
+      }).then(function (trails) {
+        if (trails) rateDay(m, result, trails);
+      }).catch(function (e) {
+        // Try again next time the app starts, not over and over now.
+        trailsFailed[m.id] = true;
+        console.warn('trail ratings unavailable for', m.id, e && e.message);
+      }).then(function () {
+        return new Promise(function (r) { setTimeout(r, todo.length ? 2000 : 0); });
+      }).then(next);
+    };
+    return next();
+  }
+
+  /** Table of runs, vertical and distance per difficulty. */
+  function levelTable(tally) {
+    var u = units(), rows = '';
+    TR.LEVELS.forEach(function (l) {
+      var r = tally[l] || { runs: 0, vertical: 0, distance: 0 };
+      var always = l === 'green' || l === 'blue' || l === 'black' || l === 'double';
+      if (!always && !r.runs) return;
+      rows += '<tr><th scope="row">' + sign(l) + esc(LEVEL_NAME[l]) + '</th><td class="v">' + r.runs + '</td>' +
+        '<td>' + vertNum(r.vertical) + ' ' + u.vertUnit + '</td><td>' + distNum(r.distance) + ' ' + u.distUnit + '</td></tr>';
+    });
+    return '<table class="levels"><thead><tr><th scope="col">Trail</th><th scope="col">Runs</th><th scope="col">Vertical</th><th scope="col">Distance</th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  // ------------------------------------------------------------------ Day view
 
   /** Load one day, analyse it and show it. */
   function openDay(id) {
@@ -739,13 +934,61 @@
       fixes = F.parseCsv(Bridge.read(id));
       res = E.analyze(fixes, analyseOpts(meta, false));
     } catch (e) { console.warn('could not open day', id, e); toast('This day could not be read.'); return; }
-    S.day = { meta: meta, result: res, series: E.series(res, 1400), selected: -1, table: 'run', cursor: -1, scale: null };
+    S.day = {
+      meta: meta, result: res, series: E.series(res, 1400), selected: -1, table: 'run', cursor: -1, scale: null,
+      matches: null, trailsState: 'loading'
+    };
     if (!meta.summary || meta.summary.engine !== E.ENGINE_VERSION) {
       meta.summary = E.summarize(res);
       try { Bridge.writeMeta(id, meta); } catch (e) { console.warn('writeMeta failed', e); }
     }
     show('day');
     renderDay();
+    loadDayTrails(true);
+  }
+
+  /** Rate the open day's runs, downloading its trails if needed and allowed. */
+  function loadDayTrails(allowNetwork) {
+    var D = S.day;
+    if (!D) return;
+    if (!D.result.totals.runs) { D.trailsState = 'none'; renderTrailBlock(); return; }
+    D.trailsState = 'loading';
+    renderTrailBlock();
+    trailsForDay(D.meta, D.result, allowNetwork).then(function (trails) {
+      if (S.day !== D) return;
+      if (!trails) { D.trailsState = 'offline'; renderTrailBlock(); return; }
+      D.matches = rateDay(D.meta, D.result, trails);
+      D.trailCount = trails.length;
+      D.trailsState = 'ready';
+      renderTrailBlock();
+      renderSegTable();
+      if (Map3.map) Map3.refreshTrack();
+    }).catch(function (e) {
+      if (S.day !== D) return;
+      D.trailsState = 'failed';
+      D.trailsError = e && e.message;
+      renderTrailBlock();
+    });
+  }
+
+  function renderTrailBlock() {
+    var D = S.day, box = $('trail-block');
+    if (!D || !box) return;
+    var html = '<h2>Runs by difficulty</h2>';
+    if (D.trailsState === 'ready') {
+      html += levelTable(D.meta.trails.tally) +
+        '<p class="note">' + (D.trailCount ? 'Ratings from OpenStreetMap trail data. A run counts under the hardest trail it spent at least a quarter of its distance on.'
+          : 'OpenStreetMap has no ski trails mapped here, so these runs have no rating.') + '</p>';
+    } else if (D.trailsState === 'loading') {
+      html += '<p class="note">Looking up trails…</p>';
+    } else if (D.trailsState === 'none') {
+      html += '<p class="note">No runs in this day.</p>';
+    } else {
+      html += '<p class="note">' + (D.trailsState === 'offline' ? 'Trail ratings need an internet connection the first time a day is opened.'
+        : 'The trail data service did not answer. It is free and sometimes busy.') + '</p>' +
+        '<button type="button" class="btn" data-act="trails-retry">Try again</button>';
+    }
+    box.innerHTML = html;
   }
 
   function renderDay() {
@@ -757,7 +1000,8 @@
       '<div class="day-head"><h1 id="day-title">' + esc(title) + '</h1><p>' + esc(sub) + '</p></div>' +
       '<div class="profile"><canvas id="day-chart" aria-label="Altitude through the day"></canvas>' +
         '<p class="scrub" id="scrub">Drag across the chart to read any moment.</p>' +
-        '<div class="legend" style="padding-bottom:10px"><span><i></i>Runs</span><span><i class="lift"></i>Lifts</span></div></div>' +
+        '<div class="legend" style="padding-bottom:10px"><span><i></i>Runs</span><span><i class="lift"></i>Lifts</span>' +
+        (T.drives ? '<span><i class="drive"></i>Driving</span>' : '') + '</div></div>' +
       '<div class="rec-main" style="padding-top:14px">' +
         '<div class="readout"><span class="num">' + vertNum(T.skiVertical) + '</span><span class="unit">' + u.vertUnit + '</span><span class="what">vertical skied</span></div>' +
         '<div class="readout second"><span class="num">' + speedNum(T.maxSpeed) + '</span><span class="unit">' + u.speedUnit + '</span><span class="what">top speed</span></div>' +
@@ -769,20 +1013,22 @@
         ['Highest point', vertNum(T.maxAlt), u.vertUnit], ['Lowest point', vertNum(T.minAlt), u.vertUnit],
         ['Steepest pitch', ok(T.maxSlope) ? nf0.format(T.maxSlope) + '°' : '–'], ['First to last', duration(T.elapsed)]
       ]) + '<p class="note" style="margin-top:10px">Altitude from ' +
-        (T.altSource === 'baro' ? 'the barometer, levelled to GPS.' : D.meta.source === 'skiz' ? 'the Ski Tracks export.' : 'GPS.') + '</p></section>' +
-      '<div class="mapwrap" id="mapwrap"><div id="map"></div>' +
-        '<button type="button" class="btn open-map" data-act="map-open">Open map</button>' +
-        '<button type="button" class="btn close-map" data-act="map-close">Close map</button></div>' +
+        (T.altSource === 'baro' ? 'the barometer, levelled to GPS.' : D.meta.source === 'skiz' ? 'the Ski Tracks export.' : 'GPS.') +
+        (T.drives ? ' ' + distNum(T.driveDistance) + ' ' + u.distUnit + ' of driving is left out of every total.' : '') + '</p></section>' +
+      mapHtml() +
+      '<section class="block" id="trail-block"></section>' +
       '<section class="block"><div class="seg-switch" role="group" aria-label="Show">' +
         '<button type="button" data-table="run" aria-pressed="' + (D.table === 'run') + '">Runs</button>' +
         '<button type="button" data-table="lift" aria-pressed="' + (D.table === 'lift') + '">Lifts</button></div>' +
         '<div id="seg-table"></div></section>' +
       '<section class="block"><div class="btn-row">' +
         '<button type="button" class="btn" data-act="rename">Rename</button>' +
+        '<button type="button" class="btn" data-act="kml">Export to Google Earth</button>' +
         '<button type="button" class="btn" data-act="gpx">Export GPX</button>' +
         '<button type="button" class="btn" data-act="csv">Export fix log</button>' +
         '<button type="button" class="btn danger" data-act="delete">Delete day</button></div></section>';
     $('day-body').innerHTML = html;
+    renderTrailBlock();
     renderSegTable();
     redrawDayChart();
     buildMap();
@@ -796,48 +1042,70 @@
 
   function renderSegTable() {
     var D = S.day, u = units(), off = offsetOf(D.meta), run = D.table === 'run';
+    var box = $('seg-table');
+    if (!box) return;
     var rows = [];
     D.result.segments.forEach(function (s, k) { if (s.type === D.table) rows.push([s, k]); });
     if (!rows.length) {
-      $('seg-table').innerHTML = '<p class="note">' + (run ? 'No runs were found in this day.' : 'No lift rides were found in this day.') + '</p>';
+      box.innerHTML = '<p class="note">' + (run ? 'No runs were found in this day.' : 'No lift rides were found in this day.') + '</p>';
       return;
     }
     var html = '<table class="runs"><thead><tr><th scope="col">' + (run ? 'Run' : 'Lift') + '</th><th scope="col">Start</th>' +
       '<th scope="col">Vertical</th><th scope="col">' + (run ? 'Distance' : 'Length') + '</th><th scope="col">' + (run ? 'Top speed' : 'Ride time') + '</th></tr></thead><tbody>';
     rows.forEach(function (r) {
       var s = r[0], k = r[1], sel = k === D.selected;
+      var m = run && D.matches ? D.matches[k] : null;
       html += '<tr data-seg="' + k + '" tabindex="0" role="button" aria-expanded="' + sel + '" class="' + (sel ? 'sel' : '') + (s.open ? ' open' : '') + '">' +
-        '<td>' + s.number + '</td><td>' + esc(clock(s.tStart, off)) + '</td>' +
+        '<td>' + (m ? sign(m.level) : '') + s.number + '</td><td>' + esc(clock(s.tStart, off)) + '</td>' +
         '<td class="v">' + vertNum(s.vertical) + ' ' + u.vertUnit + '</td>' +
         '<td>' + distNum(s.distance) + ' ' + u.distUnit + '</td>' +
         '<td>' + (run ? speedNum(s.maxSpeed) + ' ' + u.speedUnit : duration(s.elapsed)) + '</td></tr>';
       if (sel) {
-        html += '<tr class="more"><td colspan="5">' + (run
+        var trails = '';
+        if (m && m.trails.length) {
+          var named = m.trails.filter(function (t) { return t.name && t.metres >= 60; }).slice(0, 3);
+          if (named.length) trails = 'On ' + named.map(function (t) { return '<b>' + esc(t.name) + '</b>' + (t.level ? ' (' + esc(LEVEL_NAME[t.level] || t.level).toLowerCase() + ')' : ''); }).join(', ') + '. ';
+        }
+        html += '<tr class="more"><td colspan="5">' + trails + (run
           ? '<b>' + duration(s.moving) + '</b> skiing, <b>' + duration(s.elapsed) + '</b> start to finish. ' +
             'Average <b>' + speedNum(s.avgSpeed) + ' ' + u.speedUnit + '</b>. Steepest pitch <b>' + nf0.format(s.maxSlope) + '°</b>. '
           : 'Average <b>' + speedNum(s.avgSpeed) + ' ' + u.speedUnit + '</b>. ') +
           'From <b>' + vertNum(s.startAlt) + '</b> to <b>' + vertNum(s.endAlt) + ' ' + u.vertUnit + '</b>.</td></tr>';
       }
     });
-    $('seg-table').innerHTML = html + '</tbody></table>';
+    box.innerHTML = html + '</tbody></table>';
   }
 
-  /** Select a run or lift (or clear the selection with -1) everywhere it is shown. */
+  /** Select a run or lift (or clear the selection by selecting it again) everywhere it is shown. */
   function selectSegment(k) {
     var D = S.day;
     D.selected = D.selected === k ? -1 : k;
-    if (D.selected >= 0 && D.result.segments[D.selected].type !== D.table) {
-      D.table = D.result.segments[D.selected].type;
-      Array.prototype.forEach.call(document.querySelectorAll('[data-table]'), function (b) {
-        b.setAttribute('aria-pressed', String(b.dataset.table === D.table));
-      });
+    if (D.selected >= 0 && D.result.segments[D.selected].type !== D.table && D.result.segments[D.selected].type !== 'drive') {
+      setTable(D.result.segments[D.selected].type);
     }
     renderSegTable();
     redrawDayChart();
-    highlightOnMap();
+    Map3.highlight();
   }
 
-  /** Put the chart cursor at a pointer position and describe that moment. */
+  /** Switch the run/lift table without touching anything else on the page. */
+  function setTable(kind) {
+    var D = S.day;
+    D.table = kind;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-table]'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.table === kind));
+    });
+    renderSegTable();
+  }
+
+  /** Index of the fix at or just after time t (binary search). */
+  function fixAt(fx, t) {
+    var lo = 0, hi = fx.length - 1;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (fx[mid].t < t) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+
+  /** Put the chart cursor at a pointer position, describe that moment, and mark it on the map. */
   function scrubTo(clientX) {
     var D = S.day, c = $('day-chart');
     if (!D || !D.scale || !c) return;
@@ -847,79 +1115,471 @@
     while (lo < hi) { var mid = (lo + hi) >> 1; if (ser.t[mid] < t) lo = mid + 1; else hi = mid; }
     D.cursor = lo;
     var u = units(), k = ser.seg[lo], seg = k >= 0 ? D.result.segments[k] : null;
+    var label = seg ? (seg.type === 'run' ? 'Run ' + seg.number : seg.type === 'lift' ? 'Lift ' + seg.number : 'Driving') : '';
     $('scrub').innerHTML = '<b>' + esc(clock(ser.t[lo], offsetOf(D.meta))) + '</b> &nbsp; ' + vertNum(ser.alt[lo]) + ' ' + u.vertUnit +
-      ' &nbsp; ' + speedNum(ser.v[lo]) + ' ' + u.speedUnit + (seg ? ' &nbsp; <b>' + (seg.type === 'run' ? 'Run ' : 'Lift ') + seg.number + '</b>' : '');
+      ' &nbsp; ' + speedNum(ser.v[lo]) + ' ' + u.speedUnit + (label ? ' &nbsp; <b>' + esc(label) + '</b>' : '');
     redrawDayChart();
+    Map3.dot(ser.lat[lo], ser.lon[lo]);
+  }
+
+  // ------------------------------------------------------------------ map
+
+  /**
+   * Background map sources. All of them are free, need no key, and allow a
+   * web page to read their tiles (which the 3D view and "Save image" need).
+   */
+  var BASES = {
+    satellite: {
+      label: 'Satellite',
+      tiles: ['https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}'],
+      maxzoom: 16,
+      attribution: 'Imagery: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map">USGS The National Map</a>'
+    },
+    topo: {
+      label: 'Topo',
+      tiles: ['https://tile.opentopomap.org/{z}/{x}/{y}.png'],
+      maxzoom: 17,
+      attribution: 'Map: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA), data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, SRTM'
+    },
+    street: {
+      label: 'Street',
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      maxzoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }
+  };
+
+  /** How much the 3D view stretches heights; a little extra reads better on a phone. */
+  var TERRAIN_EXAGGERATION = 1.3;
+
+  /** Global elevation tiles (Terrarium encoding) for 3D terrain and hill shading. */
+  var DEM = {
+    type: 'raster-dem',
+    tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+    tileSize: 256,
+    maxzoom: 15,
+    encoding: 'terrarium',
+    attribution: 'Terrain: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Mapzen, AWS Open Data</a>'
+  };
+
+  /**
+   * Speed colour ramp, slow to fast, in m/s: blue, cyan, yellow, orange, red.
+   * Fixed (not scaled to each day) so colours mean the same thing on every day.
+   */
+  var SPEED_STOPS = [[0, '#1f4fd6'], [5.5, '#13a3c9'], [11, '#f2c500'], [16.5, '#f26b0f'], [22, '#d7191c']];
+
+  /** The USGS imagery covers the United States only; elsewhere the topo map is the better default. */
+  function inUS(lat, lon) {
+    return (lat > 24 && lat < 50 && lon > -125 && lon < -66) || (lat > 51 && lat < 72 && lon > -170 && lon < -129) || (lat > 18 && lat < 23 && lon > -161 && lon < -154);
+  }
+
+  function mapHtml() {
+    return '<div class="mapwrap" id="mapwrap"><div id="map"></div>' +
+      '<div class="map-legend" id="map-legend"></div>' +
+      '<div class="map-readout" id="map-readout" hidden></div>' +
+      '<button type="button" class="btn open-map" data-act="map-open">Open map</button>' +
+      '<div class="map-bar top"><button type="button" class="btn" data-act="map-close">Close map</button>' +
+        '<button type="button" class="btn" data-act="map-image">Save image</button></div>' +
+      '<div class="map-bar bottom">' +
+        '<div class="seg-switch" role="group" aria-label="View"><button type="button" data-map3d="0">2D</button><button type="button" data-map3d="1">3D</button></div>' +
+        '<div class="seg-switch" role="group" aria-label="Colour"><button type="button" data-mapcolour="type">Runs</button><button type="button" data-mapcolour="speed">Speed</button></div>' +
+        '<select id="map-base" aria-label="Background">' + Object.keys(BASES).map(function (k) { return '<option value="' + k + '">' + BASES[k].label + '</option>'; }).join('') + '</select>' +
+        '<button type="button" class="btn" data-act="map-replay" id="btn-replay">Replay</button>' +
+      '</div></div>';
   }
 
   /**
-   * Draw the day's track on a map.
-   *
-   * The track is drawn from the fixes directly, so it appears even with no
-   * signal; the background tiles load only when the phone is online. In the
-   * page the map is a still preview; "Open map" makes it full screen and
-   * interactive, because a small map inside a scrolling page is hard to pan.
+   * Everything about the day's map. One MapLibre map at a time; it is built
+   * when a day opens and torn down when the day closes.
    */
-  function buildMap() {
-    var D = S.day;
-    if (map) { map.remove(); map = null; }
-    if (!window.L || !D.result.fixes.length) { $('mapwrap').hidden = true; return; }
-    var L = window.L;
-    map = L.map('map', { preferCanvas: true, zoomControl: false, attributionControl: true, zoomSnap: 0.25,
-      dragging: false, touchZoom: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false });
-    var osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' });
-    var topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-      maxZoom: 17, attribution: 'Map data &copy; OpenStreetMap contributors, SRTM. Style &copy; OpenTopoMap (CC-BY-SA)' });
-    osm.addTo(map);
-    L.control.layers({ 'Street': osm, 'Terrain': topo }, null, { position: 'topright' }).addTo(map);
-    L.control.zoom({ position: 'topleft' }).addTo(map);
+  var Map3 = {
+    map: null,
+    full: false,
+    replay: null,
+    replayFrom: null,
 
-    // One polyline per stretch of the same kind, thinned so a full day stays light.
-    var fx = D.result.fixes, n = fx.length, stride = Math.max(1, Math.floor(n / 6000));
-    var group = L.featureGroup(), i = 0;
-    while (i < n) {
-      var j = i, pts = [];
-      while (j + 1 < n && fx[j + 1].seg === fx[i].seg && fx[j + 1].t - fx[j].t <= 60) j++;
-      for (var k = i; k <= j; k += stride) pts.push([fx[k].lat, fx[k].lon]);
-      pts.push([fx[j].lat, fx[j].lon]);
-      if (j + 1 < n && fx[j + 1].t - fx[j].t <= 60) pts.push([fx[j + 1].lat, fx[j + 1].lon]); // join to the next stretch
-      var seg = fx[i].seg >= 0 ? D.result.segments[fx[i].seg] : null;
-      var style = !seg ? { color: COLORS.idle, weight: 2, opacity: 0.9 }
-        : seg.type === 'run' ? { color: COLORS.piste, weight: 3.5, opacity: 0.95 }
-        : { color: COLORS.ink, weight: 2, opacity: 0.9, dashArray: '6 6' };
-      var line = L.polyline(pts, style);
-      if (seg) (function (idx) { line.on('click', function () { selectSegment(idx); }); })(fx[i].seg);
-      group.addLayer(line);
-      i = j + 1;
+    /** GeoJSON for the track: one feature per stretch of the same kind, plus short pieces of each run for speed colouring. */
+    trackData: function () {
+      var D = S.day, fx = D.result.fixes, n = fx.length, segs = D.result.segments;
+      var stride = Math.max(1, Math.floor(n / 8000));
+      var lines = [], pieces = [], i = 0;
+      while (i < n) {
+        var j = i;
+        while (j + 1 < n && fx[j + 1].seg === fx[i].seg && fx[j + 1].t - fx[j].t <= 60) j++;
+        var coords = [];
+        for (var k = i; k <= j; k += stride) coords.push([fx[k].lon, fx[k].lat]);
+        if (coords[coords.length - 1][0] !== fx[j].lon || coords[coords.length - 1][1] !== fx[j].lat) coords.push([fx[j].lon, fx[j].lat]);
+        if (j + 1 < n && fx[j + 1].t - fx[j].t <= 60) coords.push([fx[j + 1].lon, fx[j + 1].lat]); // join to the next stretch
+        var seg = fx[i].seg >= 0 ? segs[fx[i].seg] : null;
+        var kind = seg ? seg.type : 'idle';
+        if (coords.length >= 2) lines.push({ type: 'Feature', properties: { kind: kind, seg: seg ? fx[i].seg : -1 }, geometry: { type: 'LineString', coordinates: coords } });
+        if (kind === 'run') {
+          // Speed pieces of about three seconds each, coloured by their fastest moment.
+          for (var p = i; p < j; p += 3 * stride) {
+            var q = Math.min(j, p + 3 * stride), v = 0, pc = [];
+            for (var r = p; r <= q; r += stride) { pc.push([fx[r].lon, fx[r].lat]); if (fx[r].v > v) v = fx[r].v; }
+            if (pc[pc.length - 1][0] !== fx[q].lon || pc[pc.length - 1][1] !== fx[q].lat) pc.push([fx[q].lon, fx[q].lat]);
+            if (pc.length >= 2) pieces.push({ type: 'Feature', properties: { v: v, seg: fx[i].seg }, geometry: { type: 'LineString', coordinates: pc } });
+          }
+        }
+        i = j + 1;
+      }
+      return { lines: { type: 'FeatureCollection', features: lines }, speed: { type: 'FeatureCollection', features: pieces } };
+    },
+
+    bounds: function (from, to) {
+      var fx = S.day.result.fixes, s = 90, w = 180, nn = -90, e = -180;
+      for (var i = from; i <= to; i++) {
+        var f = fx[i];
+        if (f.lat < s) s = f.lat; if (f.lat > nn) nn = f.lat; if (f.lon < w) w = f.lon; if (f.lon > e) e = f.lon;
+      }
+      return [[w, s], [e, nn]];
+    },
+
+    /** The day's extent, ignoring stretches of driving so the map frames the skiing. */
+    dayBounds: function () {
+      var D = S.day, fx = D.result.fixes, s = 90, w = 180, nn = -90, e = -180, any = false;
+      D.result.segments.forEach(function (seg) {
+        if (seg.type === 'drive') return;
+        for (var i = seg.a0; i <= seg.a1; i++) {
+          var f = fx[i]; any = true;
+          if (f.lat < s) s = f.lat; if (f.lat > nn) nn = f.lat; if (f.lon < w) w = f.lon; if (f.lon > e) e = f.lon;
+        }
+      });
+      return any ? [[w, s], [e, nn]] : this.bounds(0, fx.length - 1);
+    },
+
+    style: function (base) {
+      var sources = {
+        dem: DEM,
+        hill: { type: 'raster-dem', tiles: DEM.tiles, tileSize: 256, maxzoom: 15, encoding: 'terrarium' },
+        track: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        speed: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        sel: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        dot: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
+      };
+      var layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#e9eef2' } }];
+      Object.keys(BASES).forEach(function (k) {
+        sources['base-' + k] = { type: 'raster', tiles: BASES[k].tiles, tileSize: 256, maxzoom: BASES[k].maxzoom, attribution: BASES[k].attribution };
+        layers.push({ id: 'base-' + k, type: 'raster', source: 'base-' + k, layout: { visibility: k === base ? 'visible' : 'none' } });
+      });
+      var speedColour = ['interpolate', ['linear'], ['get', 'v']];
+      SPEED_STOPS.forEach(function (s) { speedColour.push(s[0], s[1]); });
+      layers.push(
+        { id: 'hillshade', type: 'hillshade', source: 'hill', layout: { visibility: base === 'street' ? 'visible' : 'none' }, paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#3d4f66' } },
+        { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffb000', 'line-width': 11, 'line-opacity': 0.85 } },
+        { id: 'idle', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'idle'], paint: { 'line-color': '#7d8fa3', 'line-width': 1.6, 'line-opacity': 0.8 } },
+        { id: 'drive', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'drive'], paint: { 'line-color': '#7d8fa3', 'line-width': 2, 'line-dasharray': [1, 2] } },
+        { id: 'lift-case', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'lift'], paint: { 'line-color': '#ffffff', 'line-width': 4.5, 'line-opacity': 0.9 } },
+        { id: 'lift', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'lift'], paint: { 'line-color': COLORS.ink, 'line-width': 2.2, 'line-dasharray': [2.5, 2] } },
+        { id: 'run-case', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 6 } },
+        { id: 'run', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1f62e0', 'line-width': 3.4 } },
+        { id: 'speed', type: 'line', source: 'speed', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' }, paint: { 'line-color': speedColour, 'line-width': 3.6 } },
+        { id: 'hit', type: 'line', source: 'track', filter: ['in', ['get', 'kind'], ['literal', ['run', 'lift']]], paint: { 'line-color': '#000000', 'line-width': 22, 'line-opacity': 0 } },
+        { id: 'dot', type: 'circle', source: 'dot', paint: { 'circle-radius': 7, 'circle-color': '#ffffff', 'circle-stroke-color': COLORS.ink, 'circle-stroke-width': 2.5 } }
+      );
+      return { version: 8, sources: sources, layers: layers };
+    },
+
+    refreshTrack: function () {
+      if (!this.map || !this.map.getSource('track')) return;
+      var d = this.trackData();
+      this.map.getSource('track').setData(d.lines);
+      this.map.getSource('speed').setData(d.speed);
+    },
+
+    setColour: function (mode) {
+      Settings.set('map.colour', mode);
+      if (this.map && this.map.getLayer('speed')) {
+        this.map.setLayoutProperty('speed', 'visibility', mode === 'speed' ? 'visible' : 'none');
+        this.map.setLayoutProperty('run', 'visibility', mode === 'speed' ? 'none' : 'visible');
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('[data-mapcolour]'), function (b) { b.setAttribute('aria-pressed', String(b.dataset.mapcolour === mode)); });
+      this.legend();
+    },
+
+    setBase: function (base) {
+      Settings.set('map.base', base);
+      var m = this.map;
+      if (m && m.getLayer('base-' + base)) {
+        Object.keys(BASES).forEach(function (k) { m.setLayoutProperty('base-' + k, 'visibility', k === base ? 'visible' : 'none'); });
+        m.setLayoutProperty('hillshade', 'visibility', base === 'street' ? 'visible' : 'none');
+      }
+      var sel = $('map-base');
+      if (sel) sel.value = base;
+    },
+
+    set3D: function (on, animate, remember) {
+      if (remember !== false) Settings.set('map.3d', !!on);
+      var m = this.map;
+      if (m) {
+        if (on) {
+          m.setTerrain({ source: 'dem', exaggeration: TERRAIN_EXAGGERATION });
+          try { m.setSky({ 'sky-color': '#a9c8ec', 'horizon-color': '#e6eef6', 'fog-color': '#ffffff', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.5, 'fog-ground-blend': 0.8 }); } catch (e) { /* older renderer: no sky */ }
+        } else {
+          m.setTerrain(null);
+        }
+        this.frame(animate ? 900 : 0, on ? 60 : 0, on ? -18 : 0);
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('[data-map3d]'), function (b) { b.setAttribute('aria-pressed', String((b.dataset.map3d === '1') === !!on)); });
+    },
+
+    /**
+     * Fit the selected run (or the whole day) into the part of the map that
+     * is not covered by the bars and legend, at the given tilt. Fitting at
+     * the target tilt matters: a view fitted flat and then tilted pushes
+     * the far half of the track up against the horizon.
+     */
+    frame: function (duration, pitch, bearing) {
+      var m = this.map, D = S.day;
+      if (!m || !D) return;
+      if (pitch === undefined) pitch = m.getPitch();
+      if (bearing === undefined) bearing = m.getBearing();
+      var seg = D.selected >= 0 ? D.result.segments[D.selected] : null;
+      var b = seg ? this.bounds(seg.a0, seg.a1) : this.dayBounds();
+      var pad = this.full ? { top: 120, bottom: 170, left: 30, right: 30 } : { top: 50, bottom: 24, left: 24, right: 24 };
+      // cameraForBounds fits a flat, top-down box and ignores tilt.
+      var cam = m.cameraForBounds(b, { padding: pad, bearing: bearing, maxZoom: seg ? 16 : 17 });
+      if (!cam) return;
+      var opts = { center: cam.center, zoom: cam.zoom, bearing: bearing, pitch: pitch };
+      var lifted = !!(m.getTerrain && m.getTerrain());
+      if (lifted) {
+        // Tilted over terrain: aim at the track's own height, not at sea
+        // level, or the whole track slides up the screen by its altitude.
+        // The renderer would aim at the ground under the centre, read from
+        // elevation tiles that often have not arrived yet (so: sea level),
+        // and easeTo ignores an elevation option. So the map is made with
+        // centerClampedToGround off, the height is set first, and the ease
+        // is told to leave it alone. Zoom out a little because tilting
+        // stretches the near half of the box.
+        opts.zoom -= pitch / 180;
+      }
+      m.setCenterElevation(lifted ? this.typicalAltitude(seg) * TERRAIN_EXAGGERATION : 0);
+      if (duration) { opts.duration = duration; opts.freezeElevation = true; m.easeTo(opts); } else m.jumpTo(opts);
+    },
+
+    /** Median smoothed altitude (m) of the selected leg, or of the whole day. */
+    typicalAltitude: function (seg) {
+      var fx = S.day.result.fixes, a = seg ? seg.a0 : 0, z = seg ? seg.a1 : fx.length - 1, v = [];
+      var step = Math.max(1, Math.floor((z - a) / 400));
+      for (var i = a; i <= z; i += step) if (ok(fx[i].sa)) v.push(fx[i].sa);
+      if (!v.length) return 0;
+      v.sort(function (x, y) { return x - y; });
+      return v[v.length >> 1];
+    },
+
+    legend: function () {
+      var box = $('map-legend');
+      if (!box) return;
+      if (Settings.get('map.colour', 'type') === 'speed') {
+        var u = units(), max = SPEED_STOPS[SPEED_STOPS.length - 1][0];
+        box.innerHTML = '<div class="ramp" style="background:linear-gradient(90deg,' + SPEED_STOPS.map(function (s) { return s[1] + ' ' + (s[0] / max * 100) + '%'; }).join(',') + ')"></div>' +
+          '<div class="ramp-labels"><span>0</span><span>' + nf0.format(max / 2 * u.speed) + '</span><span>' + nf0.format(max * u.speed) + '+ ' + u.speedUnit + '</span></div>';
+      } else {
+        box.innerHTML = '<span><i class="run"></i>Runs</span><span><i class="lift"></i>Lifts</span>';
+      }
+    },
+
+    highlight: function () {
+      var m = this.map, D = S.day;
+      if (!m || !m.getSource('sel')) return;
+      if (D.selected < 0) {
+        m.getSource('sel').setData({ type: 'FeatureCollection', features: [] });
+      } else {
+        var s = D.result.segments[D.selected], fx = D.result.fixes, c = [];
+        for (var i = s.a0; i <= s.a1; i++) c.push([fx[i].lon, fx[i].lat]);
+        m.getSource('sel').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } });
+      }
+      this.frame(500);
+    },
+
+    dot: function (lat, lon) {
+      var m = this.map;
+      if (!m || !m.getSource('dot')) return;
+      m.getSource('dot').setData(ok(lat) ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [lon, lat] } } : { type: 'FeatureCollection', features: [] });
+    },
+
+    interactive: function (on) {
+      var m = this.map;
+      if (!m) return;
+      ['dragPan', 'scrollZoom', 'boxZoom', 'dragRotate', 'keyboard', 'doubleClickZoom', 'touchZoomRotate', 'touchPitch'].forEach(function (h) {
+        if (m[h]) m[h][on ? 'enable' : 'disable']();
+      });
     }
-    group.addTo(map);
-    mapLayers = { group: group, highlight: null };
-    map.fitBounds(group.getBounds(), { padding: [18, 18] });
+  };
+  window.DEBUG_MAP = Map3;   // map state for devtools
+
+  function destroyMap() {
+    if (Map3.map) { try { Map3.map.remove(); } catch (e) { /* already gone */ } }
+    Map3.map = null;
+    Map3.full = false;
+    Map3.replayFrom = null;
   }
 
-  function highlightOnMap() {
-    var D = S.day;
-    if (!map || !mapLayers) return;
-    if (mapLayers.highlight) { map.removeLayer(mapLayers.highlight); mapLayers.highlight = null; }
-    if (D.selected < 0) { map.fitBounds(mapLayers.group.getBounds(), { padding: [18, 18] }); return; }
-    var s = D.result.segments[D.selected], fx = D.result.fixes, pts = [];
-    for (var i = s.i0; i <= s.i1; i++) pts.push([fx[i].lat, fx[i].lon]);
-    mapLayers.highlight = window.L.polyline(pts, { color: '#ffb000', weight: 7, opacity: 0.75, interactive: false }).addTo(map);
-    mapLayers.highlight.bringToBack();
-    map.fitBounds(mapLayers.highlight.getBounds(), { padding: [30, 30] });
+  /**
+   * Draw the day on a MapLibre map. In the page it is a still 2D preview;
+   * "Open map" makes it full screen and interactive, with 3D terrain, speed
+   * colouring, a replay of the day and image export. The track is drawn
+   * from the fixes, so it shows even when the background tiles cannot load.
+   */
+  function buildMap() {
+    destroyMap();
+    var D = S.day, wrap = $('mapwrap');
+    if (!wrap) return;
+    if (!window.maplibregl || !D.result.fixes.length) { wrap.hidden = true; return; }
+    var fx = D.result.fixes, mid = fx[Math.floor(fx.length / 2)];
+    var base = Settings.get('map.base', null);
+    if (!BASES[base]) base = inUS(mid.lat, mid.lon) ? 'satellite' : 'topo';
+    var map;
+    try {
+      map = new window.maplibregl.Map({
+        container: 'map',
+        style: Map3.style(base),
+        bounds: Map3.dayBounds(),
+        fitBoundsOptions: { padding: 24 },
+        attributionControl: { compact: true },
+        maxPitch: 75,
+        // Kept so "Save image" can read the picture back.
+        canvasContextAttributes: { preserveDrawingBuffer: true, antialias: true },
+        centerClampedToGround: false,   // see Map3.frame
+        fadeDuration: 0
+      });
+    } catch (e) {
+      // No WebGL (very old phone or a broken GPU driver): no map, everything else still works.
+      console.warn('map unavailable', e);
+      wrap.hidden = true;
+      return;
+    }
+    Map3.map = map;
+    Map3.interactive(false);
+    map.on('error', function (ev) { if (ev && ev.error) console.warn('map', ev.error.message || ev.error); });
+    map.on('load', function () {
+      if (Map3.map !== map) return;
+      Map3.refreshTrack();
+      Map3.setBase(base);
+      Map3.setColour(Settings.get('map.colour', 'type'));
+      Map3.set3D(false, false, false);
+      if (S.day && S.day.selected >= 0) Map3.highlight();
+    });
+    map.on('click', 'hit', function (ev) {
+      if (!Map3.full || !ev.features || !ev.features.length) return;
+      var k = ev.features[0].properties.seg;
+      if (k >= 0) selectSegment(k);
+    });
+    Map3.legend();
   }
 
   function setMapFull(full) {
-    var wrap = $('mapwrap');
-    if (!wrap || !map) return;
+    var wrap = $('mapwrap'), m = Map3.map;
+    if (!wrap || !m) return;
+    Map3.full = full;
     wrap.classList.toggle('full', full);
-    ['dragging', 'touchZoom', 'doubleClickZoom', 'scrollWheelZoom'].forEach(function (h) { if (map[h]) map[h][full ? 'enable' : 'disable'](); });
+    document.body.classList.toggle('map-full', full);
+    Map3.interactive(full);
+    if (!full) stopReplay();
     setTimeout(function () {
-      map.invalidateSize();
-      var target = mapLayers.highlight || mapLayers.group;
-      map.fitBounds(target.getBounds(), { padding: [24, 24] });
-    }, 30);
+      m.resize();
+      Map3.set3D(full && Settings.get('map.3d', false), false, false);
+    }, 40);
+  }
+
+  // ------------------------------------------------------------------ replay
+
+  /** Replay speed: a seven-hour day plays in three and a half minutes. */
+  var REPLAY_RATE = 120;
+
+  function startReplay() {
+    var D = S.day, m = Map3.map;
+    if (!D || !m) return;
+    var fx = D.result.fixes;
+    var t0 = fx[0].t, t1 = fx[fx.length - 1].t;
+    var R = Map3.replay = { t: Map3.replayFrom || t0, t1: t1, last: 0, raf: 0 };
+    $('btn-replay').textContent = 'Pause';
+    $('map-readout').hidden = false;
+    var u = units(), off = offsetOf(D.meta);
+    var frame = function (now) {
+      if (Map3.replay !== R) return;
+      if (R.last) R.t += (now - R.last) / 1000 * REPLAY_RATE;
+      R.last = now;
+      if (R.t >= R.t1) { Map3.replayFrom = null; stopReplay(); return; }
+      var f = fx[fixAt(fx, R.t)];
+      Map3.dot(f.lat, f.lon);
+      var seg = f.seg >= 0 ? D.result.segments[f.seg] : null;
+      $('map-readout').textContent = clock(f.t, off) + ', ' + speedNum(f.v) + ' ' + u.speedUnit + ', ' + vertNum(f.sa) + ' ' + u.vertUnit +
+        (seg && seg.type !== 'drive' ? ', ' + (seg.type === 'run' ? 'run ' : 'lift ') + seg.number : '');
+      Map3.replayFrom = R.t;
+      R.raf = requestAnimationFrame(frame);
+    };
+    R.raf = requestAnimationFrame(frame);
+  }
+
+  function stopReplay() {
+    var R = Map3.replay;
+    if (R) cancelAnimationFrame(R.raf);
+    Map3.replay = null;
+    var b = $('btn-replay');
+    if (b) b.textContent = Map3.replayFrom ? 'Resume' : 'Replay';
+  }
+
+  // ------------------------------------------------------------------ exports
+
+  /**
+   * Save what the map shows as a PNG, with the day's name and headline
+   * numbers in a band underneath and the credits the map providers ask for.
+   */
+  function saveMapImage() {
+    var D = S.day, m = Map3.map;
+    if (!D || !m) return;
+    var draw = function () {
+      var src = m.getCanvas(), w = src.width, h = src.height;
+      var band = Math.round(Math.max(90, w * 0.13));
+      var c = document.createElement('canvas');
+      c.width = w; c.height = h + band;
+      var ctx = c.getContext('2d');
+      try {
+        ctx.drawImage(src, 0, 0);
+      } catch (e) { toast('The map image could not be read.'); return; }
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, h, w, band);
+      var T = D.result.totals, u = units(), off = offsetOf(D.meta);
+      var px = function (k) { return Math.round(band * k); };
+      ctx.fillStyle = COLORS.ink;
+      ctx.font = '780 ' + px(0.3) + 'px Archivo, system-ui, sans-serif';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(D.meta.note || D.meta.name || 'Ski day', px(0.22), h + px(0.4));
+      ctx.font = '520 ' + px(0.18) + 'px Archivo, system-ui, sans-serif';
+      ctx.fillStyle = COLORS.ink2;
+      ctx.fillText(dateLong(T.tStart, off) + '. ' + vertNum(T.skiVertical) + ' ' + u.vertUnit + ' vertical, ' + T.runs + ' runs, top speed ' + speedNum(T.maxSpeed) + ' ' + u.speedUnit,
+        px(0.22), h + px(0.68));
+      ctx.font = '500 ' + px(0.11) + 'px Archivo, system-ui, sans-serif';
+      var base = Settings.get('map.base', 'topo');
+      var credit = (BASES[base] ? BASES[base].attribution : '') + (m.getTerrain && m.getTerrain() ? '; ' + DEM.attribution : '');
+      ctx.fillText(credit.replace(/<[^>]+>/g, '').replace(/&copy;/g, '©').replace(/&amp;/g, '&'), px(0.22), h + px(0.9));
+      var data = c.toDataURL('image/png');
+      var name = 'ski-' + wall(startSeconds(D.meta), offsetOf(D.meta)).toISOString().substring(0, 10) + '-map.png';
+      Bridge.saveFile(name, 'image/png', data.substring(data.indexOf(',') + 1));
+    };
+    if (m.loaded()) draw(); else m.once('idle', draw);
+  }
+
+  /** Google Earth file: runs coloured by trail difficulty when known. */
+  function exportKml() {
+    var D = S.day, u = units(), off = offsetOf(D.meta);
+    var LEVEL_COLOUR = { green: '#2e9e44', blue: '#2f7bff', black: '#111111', double: '#111111', freeride: '#f28c18' };
+    var kml = F.toKml(D.meta, D.result, {
+      title: function (s, k) {
+        var m = D.matches && D.matches[k];
+        return (s.type === 'run' ? 'Run ' : 'Lift ') + s.number + ', ' + clock(s.tStart, off) + (m && m.name ? ', ' + m.name : '');
+      },
+      describe: function (s, k) {
+        var m = D.matches && D.matches[k];
+        return vertNum(s.vertical) + ' ' + u.vertUnit + ' vertical, ' + distNum(s.distance) + ' ' + u.distUnit +
+          (s.type === 'run' ? ', top speed ' + speedNum(s.maxSpeed) + ' ' + u.speedUnit : ', ' + duration(s.elapsed)) +
+          (m && LEVEL_NAME[m.level] && m.level !== 'none' ? '. ' + LEVEL_NAME[m.level] + '.' : '');
+      },
+      runColour: function (s, k) { var m = D.matches && D.matches[k]; return m ? LEVEL_COLOUR[m.level] || null : null; }
+    });
+    var name = 'ski-' + wall(startSeconds(D.meta), off).toISOString().substring(0, 10) + '.kml';
+    Bridge.saveFile(name, 'application/vnd.google-earth.kml+xml', toBase64(kml));
   }
 
   function dayAction(act) {
@@ -927,6 +1587,10 @@
     if (!D && act !== 'import') return;
     if (act === 'map-open') return setMapFull(true);
     if (act === 'map-close') return setMapFull(false);
+    if (act === 'map-image') return saveMapImage();
+    if (act === 'map-replay') { if (Map3.replay) stopReplay(); else startReplay(); return; }
+    if (act === 'trails-retry') { delete trailsFailed[D.meta.id]; return loadDayTrails(true); }
+    if (act === 'kml') return exportKml();
     var base = 'ski-' + wall(startSeconds(D.meta), offsetOf(D.meta)).toISOString().substring(0, 10);
     if (act === 'gpx') {
       Bridge.saveFile(base + '.gpx', 'application/gpx+xml', toBase64(F.toGpx(D.meta, D.result.fixes.map(function (f) {
@@ -941,7 +1605,7 @@
         if (!v) return;
         D.meta.note = v.note; D.meta.name = v.name;
         Bridge.writeMeta(D.meta.id, D.meta);
-        renderDay();
+        $('day-title').textContent = D.meta.note || D.meta.name || 'Ski day';
         toast('Saved');
       });
     } else if (act === 'delete') {
@@ -979,8 +1643,9 @@
         '<p class="note" style="margin-top:10px">With a barometer, vertical comes from air pressure, which is far steadier than GPS altitude.</p></section>';
     }
     html += '<section class="block"><h2>About</h2><p class="note">Ski Tracker ' + esc(info.version || '') +
-      '. Runs, lifts and statistics are worked out on this phone from the recorded fixes; nothing is uploaded. ' +
-      'Map tiles come from OpenStreetMap and OpenTopoMap when the phone is online.</p></section>';
+      '. Runs, lifts and statistics are worked out on this phone from the recorded fixes, and your tracks are never sent anywhere by the app. ' +
+      'When the phone is online the app downloads map tiles and terrain for the area on screen, and, once per day of skiing, ' +
+      'the OpenStreetMap ski trails around your runs to rate them. Android may include your days in your Google account backup.</p></section>';
     $('settings-body').innerHTML = html;
   }
 
@@ -998,7 +1663,12 @@
     if (t.id === 'btn-import' || t.dataset.act === 'import') return $('file-import').click();
     if (t.dataset.day) return openDay(t.dataset.day);
     if (t.dataset.seg !== undefined) return selectSegment(Number(t.dataset.seg));
-    if (t.dataset.table) { S.day.table = t.dataset.table; S.day.selected = -1; renderDay(); return; }
+    if (t.dataset.table) {
+      if (S.day.selected >= 0) { S.day.selected = -1; Map3.highlight(); redrawDayChart(); }
+      return setTable(t.dataset.table);
+    }
+    if (t.dataset.map3d !== undefined) return Map3.set3D(t.dataset.map3d === '1', true);
+    if (t.dataset.mapcolour) return Map3.setColour(t.dataset.mapcolour);
     if (t.dataset.act) return dayAction(t.dataset.act);
     if (t.dataset.open) { Bridge.open(t.dataset.open); return; }
     if (t.dataset.units) {
@@ -1018,6 +1688,7 @@
 
   document.addEventListener('change', function (ev) {
     if (ev.target.id === 'season-pick') { S.season = Number(ev.target.value); renderDays(); }
+    if (ev.target.id === 'map-base') Map3.setBase(ev.target.value);
     if (ev.target.id === 'file-import' && ev.target.files && ev.target.files.length) {
       importFiles(ev.target.files).then(function () { ev.target.value = ''; });
     }
@@ -1042,7 +1713,7 @@
   window.addEventListener('resize', function () {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
-      if (S.view === 'day') { redrawDayChart(); if (map) map.invalidateSize(); }
+      if (S.view === 'day') { redrawDayChart(); if (Map3.map) Map3.map.resize(); }
       if (S.view === 'record') tick();
     }, 120);
   });
@@ -1063,8 +1734,7 @@
   window.onNativeBack = function () {
     var dlg = $('dlg');
     if (dlg.open) { dlg.close('cancel'); return true; }
-    var wrap = $('mapwrap');
-    if (wrap && wrap.classList.contains('full')) { setMapFull(false); return true; }
+    if (Map3.full) { setMapFull(false); return true; }
     if (S.view === 'day') { show('days'); return true; }
     if (S.view !== 'record') { show('record'); return true; }
     return false;
@@ -1078,6 +1748,11 @@
   // Once a second is enough for a stopwatch and costs nothing when the page is hidden.
   setInterval(function () { if (!document.hidden) tick(); }, 1000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { tick(); if (S.view === 'days') { refreshDays(); renderDays(); } } });
+  window.addEventListener('online', function () {
+    trailsFailed = {};
+    ensureTrails();
+    if (S.day && (S.day.trailsState === 'offline' || S.day.trailsState === 'failed')) loadDayTrails(true);
+  });
   // Fonts load after first paint; redraw the canvas text once they are in.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { if (S.view === 'day') redrawDayChart(); });
 })();

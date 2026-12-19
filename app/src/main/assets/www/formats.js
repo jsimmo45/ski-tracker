@@ -71,7 +71,36 @@
       if (!isNaN(msl)) f.ell = alt;
       out.push(f);
     }
+    levelMissingMsl(out);
     return out;
+  }
+
+  /**
+   * Put every fix on the same altitude datum.
+   *
+   * The recorder writes a sea-level altitude only when the phone's
+   * converter supplies one. If that drops out for a stretch, those fixes
+   * carry the receiver's ellipsoid height instead, which in North America is
+   * about 30 m lower, and the step would read as climbing or descending. The
+   * gap between the two datums is almost constant over a ski area, so fixes
+   * without a sea-level value are shifted by the median gap seen elsewhere
+   * in the same log.
+   *
+   * @param {Array<Object>} fixes parsed fixes, modified in place
+   */
+  function levelMissingMsl(fixes) {
+    var diffs = [], i;
+    for (i = 0; i < fixes.length; i++) {
+      var f = fixes[i];
+      if (typeof f.ell === 'number' && isFinite(f.ell) && isFinite(f.alt)) diffs.push(f.alt - f.ell);
+    }
+    if (!diffs.length || diffs.length === fixes.length) return;
+    diffs.sort(function (a, b) { return a - b; });
+    var off = diffs[diffs.length >> 1];
+    for (i = 0; i < fixes.length; i++) {
+      var g = fixes[i];
+      if (g.ell === undefined && isFinite(g.alt)) { g.ell = g.alt; g.alt = g.alt + off; }
+    }
   }
 
   function fmt(v, digits) {
@@ -339,6 +368,67 @@
   }
 
   /**
+   * Write an analysed day as KML for Google Earth.
+   *
+   * Runs and lifts become separate placemarks in two folders, clamped to the
+   * ground so Google Earth drapes them over its own terrain (recorded GPS
+   * altitude is a few metres off and would leave lines floating or buried).
+   * Driving and time spent standing are left out. Lines are thinned to one
+   * point every two seconds, which keeps a full day well under a megabyte.
+   *
+   * @param {Object} meta day metadata (name, note)
+   * @param {Object} result output of SkiEngine.analyze()
+   * @param {Object} [opts]
+   * @param {function(Object, number): string} [opts.title] placemark name for a segment
+   * @param {function(Object, number): string} [opts.describe] placemark description (plain text)
+   * @param {function(Object, number): ?string} [opts.runColour] '#rrggbb' for a run, to override the default
+   * @returns {string} KML document
+   */
+  function toKml(meta, result, opts) {
+    opts = opts || {};
+    var fx = result.fixes;
+    // KML colours are aabbggrr.
+    var kml = function (hex, alpha) { return (alpha || 'ff') + hex.substring(5, 7) + hex.substring(3, 5) + hex.substring(1, 3); };
+    var styles = {}, out = [];
+    var style = function (hex, width) {
+      var id = 's' + hex.substring(1) + width;
+      if (!styles[id]) styles[id] = '<Style id="' + id + '"><LineStyle><color>' + kml(hex) + '</color><width>' + width + '</width></LineStyle></Style>';
+      return id;
+    };
+    var placemark = function (seg, k, styleId) {
+      var coords = [], last = -Infinity;
+      for (var i = seg.a0; i <= seg.a1; i++) {
+        if (i !== seg.a1 && fx[i].t - last < 2) continue;
+        last = fx[i].t;
+        coords.push(fx[i].lon.toFixed(6) + ',' + fx[i].lat.toFixed(6));
+      }
+      if (coords.length < 2) return '';
+      var name = opts.title ? opts.title(seg, k) : (seg.type === 'run' ? 'Run ' : 'Lift ') + seg.number;
+      var desc = opts.describe ? opts.describe(seg, k) : '';
+      return '<Placemark><name>' + escapeXml(name) + '</name>' + (desc ? '<description>' + escapeXml(desc) + '</description>' : '') +
+        '<styleUrl>#' + styleId + '</styleUrl><LineString><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><coordinates>' +
+        coords.join(' ') + '</coordinates></LineString></Placemark>';
+    };
+    var runs = [], lifts = [];
+    result.segments.forEach(function (seg, k) {
+      if (seg.type === 'run') {
+        var c = (opts.runColour && opts.runColour(seg, k)) || '#2f7bff';
+        runs.push(placemark(seg, k, style(c, 4)));
+      } else if (seg.type === 'lift') {
+        lifts.push(placemark(seg, k, style('#ffffff', 2.5)));
+      }
+    });
+    out.push('<?xml version="1.0" encoding="UTF-8"?>');
+    out.push('<kml xmlns="http://www.opengis.net/kml/2.2"><Document>');
+    out.push('<name>' + escapeXml((meta && (meta.note || meta.name)) || 'Ski day') + '</name>');
+    for (var id in styles) out.push(styles[id]);
+    out.push('<Folder><name>Runs</name>' + runs.join('') + '</Folder>');
+    out.push('<Folder><name>Lifts</name>' + lifts.join('') + '</Folder>');
+    out.push('</Document></kml>');
+    return out.join('\n') + '\n';
+  }
+
+  /**
    * Work out what kind of track file a blob is and parse it.
    *
    * @param {string} filename used only as a hint
@@ -367,6 +457,7 @@
     parseSkiz: parseSkiz,
     parseGpx: parseGpx,
     toGpx: toGpx,
+    toKml: toKml,
     parseAny: parseAny
   };
 });

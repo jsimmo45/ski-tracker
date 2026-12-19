@@ -24,9 +24,12 @@ misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
+# Keystore files (the release key lives in GitHub secrets, never here)
 *.jks
 *.keystore
+*.p12
+*.pfx
+signing*.txt
 # ...except the shared debug key every build signs with (see app/build.gradle.kts)
 !app/debug.keystore
 

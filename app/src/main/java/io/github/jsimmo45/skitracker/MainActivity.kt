@@ -12,7 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -22,6 +24,9 @@ import android.webkit.WebViewClient
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
 
 /**
  * The app's only screen: a WebView showing the interface in assets/www.
@@ -36,7 +41,13 @@ import java.io.IOException
  * ([APP_HOST]); requests to it are answered from the APK's assets. Requests
  * to any other host (map tiles) go to the network as usual, and links to
  * other sites open in the browser, not in this WebView, so the bridge is
- * only ever exposed to the app's own page.
+ * only ever exposed to the app's own page. The one exception is the trail
+ * map service (Overpass), which is fetched here on the page's behalf; see
+ * [AssetClient.proxyOverpass].
+ *
+ * If the WebView's renderer crashes or is killed to free memory, the page
+ * is rebuilt rather than taking the app down. Recording is unaffected
+ * either way: it runs in a separate process (see [TrackingService]).
  */
 class MainActivity : Activity() {
 
@@ -61,23 +72,29 @@ class MainActivity : Activity() {
 
         if (isDebuggable()) WebView.setWebContentsDebuggingEnabled(true)
 
-        webView = WebView(this)
-        setContentView(webView)
-        webView.settings.apply {
+        webView = createWebView()
+        handleDebugIntent(intent)
+    }
+
+    /** Make the WebView, show it, and load the bundled page. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createWebView(): WebView {
+        val view = WebView(this)
+        setContentView(view)
+        view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
             setSupportZoom(false)
             // Tile servers ask apps to identify themselves.
-            userAgentString = "$userAgentString SkiTracker (+https://github.com/jsimmo45/ski-tracker)"
+            userAgentString = "$userAgentString SkiTracker (+$PROJECT_URL)"
         }
-        webView.overScrollMode = WebView.OVER_SCROLL_NEVER
-        webView.webViewClient = AssetClient()
-        webView.webChromeClient = ChromeClient()
-        webView.addJavascriptInterface(JsBridge(this, store), "Android")
-        webView.loadUrl("https://$APP_HOST/www/index.html")
-
-        handleDebugIntent(intent)
+        view.overScrollMode = WebView.OVER_SCROLL_NEVER
+        view.webViewClient = AssetClient()
+        view.webChromeClient = ChromeClient()
+        view.addJavascriptInterface(JsBridge(this, store), "Android")
+        view.loadUrl("https://$APP_HOST/www/index.html")
+        return view
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -114,7 +131,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         webView.evaluateJavascript("(window.onNativeBack && window.onNativeBack()) === true") { handled ->
             if (handled != "true") {
-                if (TrackingService.isRecording) moveTaskToBack(true) else finish()
+                if (RecorderState.isRecording(this)) moveTaskToBack(true) else finish()
             }
         }
     }
@@ -123,7 +140,7 @@ class MainActivity : Activity() {
 
     /** Start recording, asking for the location permission first if it has not been granted. */
     fun requestStartRecording() {
-        if (TrackingService.isRecording) return
+        if (RecorderState.isRecording(this)) return
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             startWhenGranted = true
             requestPermissions(startPermissions(), REQUEST_LOCATION)
@@ -309,12 +326,18 @@ class MainActivity : Activity() {
 
     private fun isDebuggable(): Boolean = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
+    private fun appVersion(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
+    }
+
     /**
      * Test hooks, present only in the build made for the emulator test
      * (see app/build.gradle.kts). They let that test drive the app without
      * tapping the screen:
      *
-     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last
+     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer
      */
     private fun handleDebugIntent(intent: Intent?) {
         if (!resources.getBoolean(R.bool.test_hooks)) return
@@ -326,6 +349,8 @@ class MainActivity : Activity() {
                     "(function(){var b=document.querySelector('#view-record [data-day]');if(b)b.click();})()", null
                 )
             }
+            // The documented way to make a WebView's renderer crash, for testing onRenderProcessGone.
+            "crash-renderer" -> webView.post { webView.loadUrl("chrome://crash") }
         }
     }
 
@@ -334,6 +359,7 @@ class MainActivity : Activity() {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url
+            if (url.host in OVERPASS_HOSTS) return proxyOverpass(request)
             if (url.host != APP_HOST) return null // map tiles: let the network answer
             val path = (url.path ?: "").trimStart('/')
             if (path.isEmpty() || path.contains("..")) return notFound()
@@ -345,6 +371,86 @@ class MainActivity : Activity() {
                 Log.w(TAG, "No bundled file for $path")
                 notFound()
             }
+        }
+
+        /**
+         * Fetch a trail map query for the page.
+         *
+         * The public Overpass servers turn away requests that do not name the
+         * app making them, and the page cannot set its own User-Agent or
+         * Referer, so the query is made here with both and the answer handed
+         * back to the page. Only GET queries to the interpreter are passed
+         * on; anything else is refused. Runs on a WebView worker thread, so
+         * blocking here does not freeze the screen.
+         */
+        private fun proxyOverpass(request: WebResourceRequest): WebResourceResponse {
+            val url = request.url
+            if (request.method != "GET" || url.scheme != "https" || url.path != "/api/interpreter") {
+                return plain(403, "Forbidden", "Only trail queries are allowed.")
+            }
+            var conn: HttpURLConnection? = null
+            return try {
+                conn = (URL(url.toString()).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = OVERPASS_TIMEOUT_MS
+                    readTimeout = OVERPASS_TIMEOUT_MS
+                    setRequestProperty("User-Agent", "SkiTracker/${appVersion()} (+$PROJECT_URL)")
+                    setRequestProperty("Referer", PROJECT_URL)
+                    setRequestProperty("Accept", "application/json")
+                }
+                var code = conn.responseCode
+                val stream = (if (code >= 400) conn.errorStream else conn.inputStream)
+                val body = stream?.use { it.readBytes() } ?: ByteArray(0)
+                // A WebResourceResponse cannot carry a redirect or an
+                // informational status, and the page has no use for one.
+                if (code !in 200..299 && code !in 400..599) code = 502
+                val type = (conn.contentType ?: "application/json").substringBefore(';').trim()
+                WebResourceResponse(
+                    type, "utf-8", code, reason(code, conn.responseMessage),
+                    mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"),
+                    ByteArrayInputStream(body)
+                )
+            } catch (e: SocketTimeoutException) {
+                Log.w(TAG, "Trail query timed out (${url.host})")
+                plain(504, "Gateway Timeout", "The trail map service did not answer in time.")
+            } catch (e: Exception) {
+                Log.w(TAG, "Trail query failed (${url.host})", e)
+                plain(502, "Bad Gateway", "The trail map service could not be reached.")
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
+        /** A non-empty reason phrase, which WebResourceResponse insists on. */
+        private fun reason(code: Int, given: String?): String =
+            given?.trim()?.takeIf { it.isNotEmpty() } ?: when (code) {
+                200 -> "OK"
+                429 -> "Too Many Requests"
+                504 -> "Gateway Timeout"
+                in 200..299 -> "Success"
+                in 400..499 -> "Client Error"
+                else -> "Server Error"
+            }
+
+        private fun plain(code: Int, reason: String, text: String) = WebResourceResponse(
+            "text/plain", "utf-8", code, reason,
+            mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(text.toByteArray())
+        )
+
+        /**
+         * The renderer crashed or was killed to free memory. Returning false
+         * here would end the whole app, so the dead WebView is dropped and a
+         * new one loads the page again. The page reads everything it shows
+         * from disk and from the recorder, so nothing is lost.
+         */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            Log.w(TAG, "Page renderer gone (crashed: ${detail.didCrash()}); reloading the page")
+            if (view !== webView) return true
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.destroy()
+            if (isFinishing || isDestroyed) return true
+            webView = createWebView()
+            return true
         }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -420,6 +526,13 @@ class MainActivity : Activity() {
          * network; requests to it are answered from the APK.
          */
         const val APP_HOST = "appassets.androidplatform.net"
+
+        /** Named in the User-Agent and Referer of the app's own network requests. */
+        const val PROJECT_URL = "https://github.com/jsimmo45/ski-tracker"
+
+        /** The trail map servers the page queries (see trails.js and app.js), fetched natively. */
+        private val OVERPASS_HOSTS = setOf("overpass-api.de", "overpass.private.coffee")
+        private const val OVERPASS_TIMEOUT_MS = 45_000
 
         private const val REQUEST_LOCATION = 1
         private const val REQUEST_NOTIFICATIONS = 2

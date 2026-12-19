@@ -51,6 +51,13 @@ import java.util.TimeZone
  *
  * A partial wake lock is held while recording so the processor stays awake
  * to receive fixes and barometer samples.
+ *
+ * The service runs in a process of its own (":recorder" in the manifest), so
+ * a crash in the screen, which runs a WebView and a map renderer, cannot end
+ * a recording. It tells the screen what it is doing through [RecorderState].
+ *
+ * Pressing Start again later on the same day carries on with that day's log
+ * (after lunch, say) instead of starting a second day.
  */
 class TrackingService : Service(), LocationListener, SensorEventListener {
 
@@ -62,6 +69,25 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     /** Smoothed barometric pressure in hPa, and when it was last updated. */
     private var pressureHpa = Float.NaN
     private var pressureAtMs = 0L
+
+    /** Recording state. Written on the recorder thread (and on the main thread before it starts and after it ends). */
+    @Volatile private var isRecording = false
+    private var trackId: String? = null
+    private var startedMs = 0L
+    private var fixCount = 0
+    private var lastFix: JSONObject? = null
+    private var lastFixElapsedMs = 0L
+    private var lastStateWriteMs = 0L
+    private var handler: Handler? = null
+
+    /** Rewrites [RecorderState] when no fix has done so recently, so the screen knows the recorder is alive. */
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (!isRecording) return
+            if (SystemClock.elapsedRealtime() - lastStateWriteMs >= RecorderState.BEAT_MS) publishState()
+            handler?.postDelayed(this, RecorderState.BEAT_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -87,7 +113,13 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         }
         if (id == null) {
             started = System.currentTimeMillis()
-            id = "rec-" + started / 1000
+            // Same day as an earlier recording: keep adding to that day.
+            id = try {
+                store.recordedDayOf(started)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not look for today's recording", e)
+                null
+            } ?: ("rec-" + started / 1000)
             prefs.edit().putString(KEY_TRACK, id).putLong(KEY_STARTED, started).apply()
         }
 
@@ -105,6 +137,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             // permission, or when started from the background.
             Log.w(TAG, "Could not enter the foreground", e)
             prefs.edit().clear().apply()
+            publishStopped()
             stopSelf()
             return START_NOT_STICKY
         }
@@ -112,6 +145,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             Log.w(TAG, "No location permission; not recording")
             prefs.edit().clear().apply()
+            publishStopped()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -146,6 +180,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         } catch (e: Exception) {
             Log.e(TAG, "Could not open the track file", e)
             getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            publishStopped()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -157,9 +192,18 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             acquire(WAKE_LOCK_MAX_MS)
         }
 
+        trackId = id
+        startedMs = started
+        fixCount = 0
+        lastFix = null
+        isRecording = true
+        publishState()
+
         val t = HandlerThread("ski-tracker-recorder").apply { start() }
         thread = t
         val handler = Handler(t.looper)
+        this.handler = handler
+        handler.postDelayed(heartbeat, RecorderState.BEAT_MS)
 
         val sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let { barometer ->
@@ -176,11 +220,6 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             Log.e(TAG, "Could not request GPS updates", e)
         }
 
-        trackId = id
-        startedMs = started
-        fixCount = 0
-        lastFix = null
-        isRecording = true
         Log.i(TAG, "Recording $id")
     }
 
@@ -194,6 +233,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             Log.w(TAG, "removeUpdates failed", e)
         }
         (getSystemService(Context.SENSOR_SERVICE) as SensorManager).unregisterListener(this)
+        handler?.removeCallbacks(heartbeat)
+        handler = null
         // Let any fix already queued on the recorder thread finish before the file closes.
         thread?.quitSafely()
         try {
@@ -215,6 +256,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         if (wasRecording) Log.i(TAG, "Stopped $trackId after $fixCount fixes")
         trackId = null
+        lastFix = null
+        publishStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -269,18 +312,32 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             }
         }
         fixCount++
-        lastFixElapsedMs = now
         // Only finite numbers go into the snapshot: it is turned into JSON for
         // the page, and JSON has no way to write NaN or infinity.
-        if (!location.latitude.isFinite() || !location.longitude.isFinite()) return
-        lastFix = FixSnapshot(
-            t = location.time / 1000.0,
-            lat = location.latitude,
-            lon = location.longitude,
-            alt = (msl ?: if (location.hasAltitude()) location.altitude else null)?.takeIf { it.isFinite() },
-            spd = (if (location.hasSpeed()) location.speed.toDouble() else null)?.takeIf { it.isFinite() },
-            hacc = (if (location.hasAccuracy()) location.accuracy.toDouble() else null)?.takeIf { it.isFinite() }
-        )
+        if (location.latitude.isFinite() && location.longitude.isFinite()) {
+            lastFixElapsedMs = now
+            lastFix = JSONObject()
+                .put("t", location.time / 1000.0)
+                .put("lat", location.latitude)
+                .put("lon", location.longitude)
+                .put("alt", finiteOrNull(msl ?: if (location.hasAltitude()) location.altitude else null))
+                .put("spd", finiteOrNull(if (location.hasSpeed()) location.speed.toDouble() else null))
+                .put("hacc", finiteOrNull(if (location.hasAccuracy()) location.accuracy.toDouble() else null))
+        }
+        publishState()
+    }
+
+    private fun finiteOrNull(x: Double?): Any = if (x != null && x.isFinite()) x else JSONObject.NULL
+
+    /** Write the current state for the screen; see [RecorderState]. */
+    private fun publishState() {
+        lastStateWriteMs = SystemClock.elapsedRealtime()
+        RecorderState.write(this, isRecording, trackId, startedMs, fixCount, lastFix, lastFixElapsedMs)
+    }
+
+    /** Tell the screen nothing is being recorded. */
+    private fun publishStopped() {
+        RecorderState.write(this, false, null, 0L, 0, null, 0L)
     }
 
     // LocationListener gained default implementations for these in Android 11.
@@ -340,16 +397,6 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         return builder.build()
     }
 
-    /** What the page needs to know about the most recent fix. */
-    data class FixSnapshot(
-        val t: Double,
-        val lat: Double,
-        val lon: Double,
-        val alt: Double?,
-        val spd: Double?,
-        val hacc: Double?
-    )
-
     /**
      * Height above mean sea level.
      *
@@ -387,29 +434,23 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         private const val PRESSURE_SMOOTHING = 0.2f
         private const val WAKE_LOCK_MAX_MS = 16L * 60 * 60 * 1000
 
-        // Recording state, read by the activity in the same process.
-        @Volatile var isRecording = false
-            private set
-        @Volatile var trackId: String? = null
-            private set
-        @Volatile var startedMs = 0L
-            private set
-        @Volatile var fixCount = 0
-            private set
-        @Volatile var lastFix: FixSnapshot? = null
-            private set
-        @Volatile var lastFixElapsedMs = 0L
-            private set
-
         /** Start recording. The caller must already hold the location permission and be in the foreground. */
         fun start(context: Context) {
             context.startForegroundService(Intent(context, TrackingService::class.java).setAction(ACTION_START))
         }
 
-        /** Stop recording, if a recording is running. */
+        /**
+         * Stop recording. Sent even when the state file says nothing is
+         * recording, so a recorder whose heartbeat has gone stale is still
+         * told to stop; a recorder that is not running just starts and stops.
+         */
         fun stop(context: Context) {
-            if (!isRecording) return
-            context.startService(Intent(context, TrackingService::class.java).setAction(ACTION_STOP))
+            try {
+                context.startService(Intent(context, TrackingService::class.java).setAction(ACTION_STOP))
+            } catch (e: Exception) {
+                // Android refuses to start services from the background.
+                Log.w(TAG, "Could not reach the recorder to stop it", e)
+            }
         }
     }
 }

@@ -126,6 +126,60 @@ function syntheticDay(opt) {
 }
 
 /**
+ * Append a car journey to a track: down a switchbacked mountain road, then
+ * along a rolling highway. Used to check that a recording left running on
+ * the drive home is not counted as skiing.
+ *
+ * @param {Array<Object>} fixes clean 1 Hz fixes to extend (modified in place)
+ * @param {Object} [opt]
+ * @param {number} [opt.seed=9]
+ * @param {number} [opt.drop=600] metres lost on the mountain road
+ * @param {number} [opt.roadLength=9000] metres of mountain road
+ * @param {number} [opt.highwayMinutes=20]
+ * @param {boolean} [opt.uphill=false] drive the mountain road upwards instead
+ * @returns {Array<Object>} the same array
+ */
+function appendDrive(fixes, opt) {
+  opt = opt || {};
+  const r = rng(opt.seed === undefined ? 9 : opt.seed);
+  const drop = opt.drop === undefined ? 600 : opt.drop;
+  const roadLength = opt.roadLength || 9000;
+  const last = fixes[fixes.length - 1];
+  const mPerDegLon = M_PER_DEG_LAT * Math.cos(last.lat * Math.PI / 180);
+  let t = last.t, x = 0, y = 0, alt = last.alt, heading = r.between(0, 2 * Math.PI);
+  const push = (spd) => {
+    t += 1;
+    fixes.push({ t: t, lat: last.lat + y / M_PER_DEG_LAT, lon: last.lon + x / mPerDegLon, alt: alt, spd: spd, hacc: 4, vacc: 3, inside: false });
+  };
+  // Mountain road: hairpins every ~600 m, 7 m/s through the bends, up to 20 m/s between.
+  let along = 0, v = 10;
+  const sign = opt.uphill ? 1 : -1;
+  while (along < roadLength) {
+    const inBend = (along % 600) > 540;
+    const target = inBend ? 7 : r.between(15, 20);
+    v += Math.max(-2, Math.min(1.5, target - v));
+    along += v;
+    heading += inBend ? Math.PI / 60 * v / 7 : r.normal() * 0.01;
+    x += Math.cos(heading) * v; y += Math.sin(heading) * v;
+    alt += sign * drop * v / roadLength;
+    push(v);
+  }
+  // Rolling highway: +/- 40 m hills about every 3 km at 27-31 m/s.
+  const end = t + (opt.highwayMinutes === undefined ? 20 : opt.highwayMinutes) * 60;
+  const base = alt;
+  let dist = 0;
+  while (t < end) {
+    v += Math.max(-1, Math.min(1, r.between(27, 31) - v));
+    dist += v;
+    heading += r.normal() * 0.004;
+    x += Math.cos(heading) * v; y += Math.sin(heading) * v;
+    alt = base + 40 * Math.sin(2 * Math.PI * dist / 3000);
+    push(v);
+  }
+  return fixes;
+}
+
+/**
  * Resample a track to a steady 1 Hz, standing still across recording gaps.
  * Exports from other apps often drop stationary points; a raw phone log does not.
  *
@@ -217,4 +271,4 @@ function degrade(fixes, opt) {
   return out;
 }
 
-module.exports = { rng: rng, syntheticDay: syntheticDay, resample1Hz: resample1Hz, degrade: degrade };
+module.exports = { rng: rng, syntheticDay: syntheticDay, appendDrive: appendDrive, resample1Hz: resample1Hz, degrade: degrade };

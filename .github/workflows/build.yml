@@ -1,12 +1,20 @@
 # Builds the APK on every push, checks it, and publishes it.
 #
 #   test     engine and file-format tests (Node, no Android needed)
-#   apk      builds the installable APK and runs Android lint
-#   smoke    installs a test build on an emulator and records a simulated run,
-#            including with the screen off
+#   apk      builds the release APK, signed with the release key, plus a test
+#            build of the same code, and runs Android lint
+#   smoke    installs the test build on an emulator and records a simulated
+#            run, including with the screen off and with the screen's process
+#            killed part-way
 #   release  attaches the APK to the "latest" release, so
 #            https://github.com/<owner>/<repo>/releases/latest/download/ski-tracker.apk
 #            always points at the newest build that passed every check
+#
+# The release key comes from two repository secrets (Settings > Secrets and
+# variables > Actions):
+#   SIGNING_KEYSTORE_BASE64  the PKCS12 key file, base64-encoded
+#   SIGNING_PASSWORD         its password
+# Without them the APK is built unsigned and nothing is published.
 name: build
 
 on:
@@ -37,31 +45,68 @@ jobs:
   apk:
     name: Build APK
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.release.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
       # The runner's default JDK is newer than this Gradle version supports.
       - name: Use JDK 17
         run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
-      - name: Build test APK (with test hooks, for the emulator job)
+      - name: Build test APK (release code with test hooks, for the emulator job)
         run: |
-          ./gradlew --no-daemon --stacktrace assembleDebug -PskiTrackerTestHooks=true
-          cp app/build/outputs/apk/debug/app-debug.apk ski-tracker-test.apk
-      - name: Build APK
+          ./gradlew --no-daemon --stacktrace assembleRelease -PskiTrackerTestHooks=true -PsignWithDebugKey=true
+          cp app/build/outputs/apk/release/app-release.apk ski-tracker-test.apk
+      - name: Build release APK
+        id: release
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
-          ./gradlew --no-daemon --stacktrace assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ski-tracker.apk
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_PASSWORD" ]; then
+            # The key exists only in this runner's temporary folder, which is
+            # wiped when the job ends.
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            export SIGNING_KEYSTORE="$RUNNER_TEMP/release.p12"
+            ./gradlew --no-daemon --stacktrace assembleRelease
+            rm -f "$RUNNER_TEMP/release.p12"
+            cp app/build/outputs/apk/release/app-release.apk ski-tracker.apk
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No release key in the repository secrets (SIGNING_KEYSTORE_BASE64, SIGNING_PASSWORD): building unsigned, nothing will be published."
+            ./gradlew --no-daemon --stacktrace assembleRelease
+            cp app/build/outputs/apk/release/app-release-unsigned.apk ski-tracker-unsigned.apk
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check the release APK's signature
+        if: steps.release.outputs.signed == 'true'
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs ski-tracker.apk | tee signer.txt
+          released=$(grep -m1 'certificate SHA-256 digest' signer.txt | awk '{print $NF}')
+          debug=$(keytool -list -v -keystore app/debug.keystore -storepass android -alias androiddebugkey \
+                  | grep -m1 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "release key $released, debug key $debug"
+          [ -n "$released" ] && [ "$released" != "$debug" ] || { echo "::error::The release APK is not signed with the release key"; exit 1; }
+          # The installable APK must not be debuggable or carry test hooks.
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          if "$AAPT2" dump badging ski-tracker.apk | grep -q "application-debuggable"; then
+            echo "::error::The release APK is debuggable"; exit 1
+          fi
+          "$AAPT2" dump resources ski-tracker.apk | grep -A1 'bool/test_hooks' | grep -q 'false' \
+            || { echo "::error::The release APK has test hooks enabled"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: apk
           path: |
             ski-tracker.apk
+            ski-tracker-unsigned.apk
             ski-tracker-test.apk
-          if-no-files-found: error
+          if-no-files-found: warn
       - name: Android lint
-        run: ./gradlew --no-daemon lintDebug
+        run: ./gradlew --no-daemon lintRelease
       - name: Lint report
         if: always()
-        run: cat app/build/reports/lint-results-debug.txt 2>/dev/null || echo "no lint report"
+        run: cat app/build/reports/lint-results-release.txt 2>/dev/null || echo "no lint report"
 
   smoke:
     name: Emulator smoke test
@@ -113,8 +158,11 @@ jobs:
     name: Publish APK
     needs: [test, apk, smoke]
     # main, plus the branch the first version was built on so that it could be
-    # installed before its pull request was merged.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ski-tracker-v1')
+    # installed before its pull request was merged. Only APKs signed with the
+    # release key are published.
+    if: >-
+      github.event_name == 'push' && needs.apk.outputs.signed == 'true' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/ski-tracker-v1')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -132,4 +180,4 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Ski Tracker $VERSION_NAME" \
             --latest \
-            --notes "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Download ski-tracker.apk on your phone and open it to install or update."
+            --notes "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Download ski-tracker.apk on your phone and open it to install or update. If Android says the app is not compatible with the copy you have, that copy came from a test build signed with a different key: export your days (Settings), uninstall it, install this one and import them again. That happens only once."

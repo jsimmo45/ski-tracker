@@ -5,10 +5,12 @@
 #   tools/smoke_test.sh APK OUTDIR
 #
 # Installs the APK (which must be built with -PskiTrackerTestHooks=true),
-# starts a recording, feeds the emulator a descending GPS track, turns the
-# screen off and checks that fixes keep landing in the day's log, then stops
-# the recording. Screenshots, the recorded log and logcat are left in OUTDIR.
-# Exits non-zero if any check fails.
+# starts a recording, feeds the emulator a descending GPS track, and checks
+# that fixes keep landing in the day's log with the screen off, after the
+# screen's process is killed, and after the page's renderer crashes. Then it
+# stops, checks the day's summary, starts again and checks that the second
+# recording carried on with the same day. Screenshots, the recorded log and
+# logcat are left in OUTDIR. Exits non-zero if any check fails.
 #
 # Uses `adb emu geo fix`, so the GPS feed only works against an emulator.
 
@@ -53,6 +55,11 @@ feed() {
 }
 
 at_least() { [ "$1" -ge "$2" ]; }
+equals() { [ "$1" = "$2" ]; }
+differs() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
+alive() { [ -n "$(adb shell pidof "$1" | tr -d '\r')" ]; }
+pid_of() { adb shell pidof "$1" | tr -d '\r'; }
+csv_files() { adb shell "run-as $PKG sh -c 'ls files/tracks/*.csv 2>/dev/null'" | tr -d '\r' | grep -c '\.csv$' || true; }
 has() { grep -q "$1" "$2"; }
 lacks() { ! grep -qE "$1" "$2"; }
 
@@ -90,6 +97,32 @@ check "fixes keep being logged with the screen off ($n1 -> $n2 after 50 s)" at_l
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard 2> /dev/null || true
 sleep 2
+
+# The recorder runs in a process of its own, so killing the screen's process
+# (as the system may, to free memory) must not stop the recording.
+main_pid=$(pid_of "$PKG")
+rec_pid=$(pid_of "$PKG:recorder")
+check "recorder runs in its own process (screen $main_pid, recorder $rec_pid)" differs "$main_pid" "$rec_pid"
+adb shell "run-as $PKG kill -9 $main_pid" 2> /dev/null || adb shell am kill "$PKG"
+sleep 1
+n3=$(fix_count)
+feed 111 140
+n4=$(fix_count)
+check "fixes keep being logged after the screen's process is killed ($n3 -> $n4 after 30 s)" at_least "$n4" $((n3 + 20))
+check "the recorder process is untouched" equals "$(pid_of "$PKG:recorder")" "$rec_pid"
+adb shell am start -W -n "$ACTIVITY" > /dev/null
+sleep 8
+adb exec-out screencap -p > "$OUT/02b-reopened.png"
+
+# A crashed page renderer is replaced, without closing the app.
+adb shell am start -n "$ACTIVITY" --es debug crash-renderer > /dev/null
+sleep 8
+adb exec-out screencap -p > "$OUT/02c-after-renderer-crash.png"
+adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-crash.txt" || true
+check "the page is rebuilt after its renderer crashes" has "Page renderer gone" "$OUT/logcat-crash.txt"
+check "the app survives a renderer crash" alive "$PKG"
+check "the recorder survives a renderer crash" equals "$(pid_of "$PKG:recorder")" "$rec_pid"
+
 adb shell am start -n "$ACTIVITY" --es debug stop > /dev/null
 sleep 6
 adb shell dumpsys activity services "$PKG" > "$OUT/services-stopped.txt"
@@ -110,6 +143,23 @@ check "no crash in logcat" lacks "FATAL EXCEPTION" "$OUT/logcat.txt"
 check "page ran without script errors" lacks "page: .*(Uncaught|SyntaxError|ReferenceError|TypeError)" "$OUT/logcat.txt"
 check "the day was summarised by the page" has '"summary"' "$OUT/meta.json"
 check "the simulated descent was detected as one run" has '"runs":1,' "$OUT/meta.json"
+# The trail lookup runs in the background; the simulated area has no ski
+# trails, and the emulator may have no network, so this is only reported.
+if grep -q "trails fetched" "$OUT/logcat.txt"; then note "info: $(grep -m1 -o 'trails fetched[^(]*' "$OUT/logcat.txt")"; else note "info: no trail lookup seen"; fi
+
+# Starting again on the same day carries on with that day's log.
+n5=$(fix_count)
+adb shell am start -n "$ACTIVITY" --es debug start > /dev/null
+sleep 4
+feed 141 170
+adb shell am start -n "$ACTIVITY" --es debug stop > /dev/null
+sleep 6
+n6=$(fix_count)
+check "a second recording on the same day adds to it ($n5 -> $n6 fixes)" at_least "$n6" $((n5 + 20))
+check "the same day has one log, not two" equals "$(csv_files)" "1"
+adb shell "run-as $PKG sh -c 'cat files/tracks/*.csv'" > "$OUT/track.csv"
+adb logcat -d | grep -E "SkiTracker|AndroidRuntime|FATAL" > "$OUT/logcat.txt" || true
+check "no crash in logcat after resuming" lacks "FATAL EXCEPTION" "$OUT/logcat.txt"
 
 note "first fixes:"
 head -4 "$OUT/track.csv" | tee -a "$OUT/summary.txt"

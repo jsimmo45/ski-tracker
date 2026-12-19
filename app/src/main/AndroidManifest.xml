@@ -13,7 +13,8 @@
     <uses-permission
         android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
         tools:ignore="BatteryLife" />
-    <!-- Map background tiles only. Tracks never leave the phone. -->
+    <!-- Map tiles and trail maps. Tracks never leave the phone; a trail map
+         query sends only the rough area of the day's runs. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Required on purpose: without a GPS receiver there is nothing to record. -->
@@ -44,9 +45,12 @@
             </intent-filter>
         </activity>
 
+        <!-- In its own process, so a crash in the screen (a WebView and a map
+             renderer) cannot end a recording. See RecorderState. -->
         <service
             android:name=".TrackingService"
             android:exported="false"
+            android:process=":recorder"
             android:foregroundServiceType="location" />
     </application>
 
