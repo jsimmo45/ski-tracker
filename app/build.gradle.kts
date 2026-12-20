@@ -92,5 +92,9 @@ android {
         textReport = true
         // The target SDK is held back on purpose (see above).
         disable += "OldTargetApi"
+        // Photos.kt reads only the orientation tag, from a stream; the
+        // framework ExifInterface does that correctly on every Android this
+        // app supports (8.0 and up), so the AndroidX copy is not needed.
+        disable += "ExifInterface"
     }
 }

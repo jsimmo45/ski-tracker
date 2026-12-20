@@ -125,6 +125,50 @@
   var OFF_PISTE_COLOUR = '#c8177e';
 
   /**
+   * Line colour for a run of each difficulty, on the chart, the map, in the
+   * report and in Google Earth: the trail-sign colours. Runs not on a mapped
+   * trail take the off-piste colour.
+   */
+  var LEVEL_COLOUR = { green: '#1d9a4a', blue: '#1f62e0', black: '#15202e', double: '#15202e', freeride: '#e07b12', none: OFF_PISTE_COLOUR };
+
+  /** Android's share symbol (three joined dots), drawn inline so it needs no icon font. */
+  var SHARE_ICON = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>' +
+    '<path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+
+  /** Colour of segment k's line by its trail rating, or null when not rated (yet). */
+  function levelColour(D, k) {
+    var m = D && D.matches && D.matches[k];
+    return m && LEVEL_COLOUR[m.level] ? LEVEL_COLOUR[m.level] : null;
+  }
+
+  /**
+   * What a moment of the day was, for the replay and the chart readout:
+   * "Run 4 · Shay's Revenge", "Lift 3 · Ballhooter", "Driving", or "".
+   * Trail and lift names appear once the day's trails are loaded.
+   *
+   * @param {Object} D the open day
+   * @param {number} i fix index
+   */
+  function momentLabel(D, i) {
+    var fx = D.result.fixes, k = fx[i] ? fx[i].seg : -1, seg = k >= 0 ? D.result.segments[k] : null;
+    if (!seg) return '';
+    if (seg.type === 'drive') return 'Driving';
+    if (seg.type === 'lift') {
+      var lift = D.liftNames && D.liftNames[k];
+      return 'Lift ' + seg.number + (lift && lift.name ? ' · ' + lift.name : '');
+    }
+    var m = D.matches && D.matches[k], where = '';
+    if (m && m.route) {
+      for (var r = 0; r < m.route.length; r++) {
+        var pc = m.route[r];
+        if (i >= pc.i0 && i <= pc.i1) { where = pc.off ? 'off-piste' : pc.name || ''; break; }
+      }
+      if (!where && m.name) where = m.name;
+    }
+    return 'Run ' + seg.number + (where ? ' · ' + where : '');
+  }
+
+  /**
    * A run's route as text: the trails it followed in order, with its
    * off-piste stretches. Short form for the run list (named trails and
    * "off-piste" only, as HTML); long form for the run's details (every
@@ -193,7 +237,13 @@
       remove: function (id) { A.deleteTrack(id); },
       saveFile: function (name, mime, base64) { A.saveFile(name, mime, base64); },
       open: function (what) { A.openSettings(what); },
-      info: function () { return JSON.parse(A.appInfo()); }
+      info: function () { return JSON.parse(A.appInfo()); },
+      share: function (name, mime, base64, text) { A.shareFile(name, mime, base64, text); },
+      photoAccess: function () { return A.photoAccess(); },
+      requestPhotos: function () { A.requestPhotoAccess(); },
+      photosBetween: function (fromMs, toMs) { return JSON.parse(A.photosBetween(String(fromMs), String(toMs))); },
+      photoUrl: function (id, kind) { return 'https://appassets.androidplatform.net/photo/' + encodeURIComponent(id) + '/' + kind; },
+      openPhoto: function (id) { A.openPhoto(String(id)); }
     };
   }
 
@@ -269,7 +319,27 @@
         setTimeout(function () { window.onNativeEvent({ type: 'saved', ok: true, name: name }); }, 50);
       },
       open: function () { toast('Phone settings open from the Android app.'); },
-      info: function () { return { version: 'browser preview', versionCode: 0, device: navigator.userAgent, sdk: 0 }; }
+      info: function () { return { version: 'browser preview', versionCode: 0, device: navigator.userAgent, sdk: 0 }; },
+      share: function (name, mime, base64, text) {
+        window.__lastShare = { name: name, mime: mime, bytes: base64.length, text: text };
+        download(name, mime, base64);
+        toast('Shared ' + name);
+      },
+      // Photos: window.__seedPhotos ([{id, t (ms), url}]) stand in for the phone's gallery.
+      photoAccess: function () { return window.__seedPhotos ? (window.__photoAccess || 'all') : 'none'; },
+      requestPhotos: function () {
+        if (window.__seedPhotos) window.__photoAccess = 'all';
+        setTimeout(function () { window.onNativeEvent({ type: 'photos', access: window.__seedPhotos ? 'all' : 'none' }); }, 30);
+      },
+      photosBetween: function (fromMs, toMs) {
+        return (window.__seedPhotos || []).filter(function (p) { return p.t >= fromMs && p.t <= toMs; })
+          .map(function (p) { return { id: p.id, t: p.t, w: 4000, h: 3000 }; });
+      },
+      photoUrl: function (id) {
+        var ph = (window.__seedPhotos || []).filter(function (p) { return String(p.id) === String(id); })[0];
+        return ph ? ph.url : '';
+      },
+      openPhoto: function () { toast('Photos open in the gallery from the Android app.'); }
     };
   }
 
@@ -402,13 +472,15 @@
    * @param {Object} ser output of SkiEngine.series()
    * @param {Array<Object>} segs engine segments (for run/lift type lookup)
    * @param {Object} opt offMin (UTC offset), axis (draw time axis), selected
-   *   (segment index or -1), cursor (sample index or -1)
+   *   (segment index or -1), cursor (sample index or -1), colourOf (segment
+   *   index to a run colour, or null for piste blue), width/height/dpr (to
+   *   draw on a canvas that is not on the page, such as the shared report)
    * @returns {?{t0: number, t1: number}} time range drawn, or null if the
    *   canvas has no size yet
    */
   function drawProfile(canvas, ser, segs, opt) {
-    var dpr = window.devicePixelRatio || 1;
-    var w = canvas.clientWidth, h = canvas.clientHeight;
+    var dpr = opt.dpr || window.devicePixelRatio || 1;
+    var w = opt.width || canvas.clientWidth, h = opt.height || canvas.clientHeight;
     if (!w || !h) return null;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
@@ -461,11 +533,12 @@
       ctx.beginPath();
       ctx.moveTo(X(ser.t[s]), Y(ser.alt[s]));
       for (k = s + 1; k <= e; k++) ctx.lineTo(X(ser.t[k]), Y(ser.alt[k]));
+      var runColour = type === 'run' ? (opt.colourOf && opt.colourOf(sp[2])) || COLORS.piste : null;
       if (type === 'run') {
         ctx.save();
         ctx.lineTo(X(ser.t[e]), base); ctx.lineTo(X(ser.t[s]), base); ctx.closePath();
         ctx.globalAlpha = sp[2] === opt.selected ? 0.5 : 0.16;
-        ctx.fillStyle = COLORS.piste; ctx.fill();
+        ctx.fillStyle = runColour; ctx.fill();
         ctx.restore();
         ctx.beginPath();
         ctx.moveTo(X(ser.t[s]), Y(ser.alt[s]));
@@ -473,7 +546,7 @@
       }
       ctx.setLineDash(type === 'lift' ? [5, 4] : type === 'drive' ? [2, 3] : []);
       ctx.lineWidth = type === 'run' ? 2.4 : type === 'lift' ? (sp[2] === opt.selected ? 2.6 : 1.4) : 1.4;
-      ctx.strokeStyle = type === 'run' ? COLORS.piste : type === 'lift' ? COLORS.ink : COLORS.idle;
+      ctx.strokeStyle = type === 'run' ? runColour : type === 'lift' ? COLORS.ink : COLORS.idle;
       ctx.lineJoin = 'round';
       ctx.stroke();
       ctx.setLineDash([]);
@@ -865,25 +938,30 @@
         var json;
         try { json = JSON.parse(text); } catch (e) { throw new Error('Trail server sent no data'); }
         if (json.remark && /error/i.test(json.remark) && !(json.elements || []).length) throw new Error(json.remark);
-        var trails = TR.parseOverpass(json);
-        console.info('trails fetched ' + trails.length + ' from ' + new URL(url).host);
-        return trails;
+        var trails = TR.parseOverpass(json), lifts = TR.parseLifts(json);
+        console.info('trails fetched ' + trails.length + ' from ' + new URL(url).host + ' (' + lifts.length + ' lifts)');
+        return { trails: trails, lifts: lifts };
       }).catch(function (e) { lastErr = e; console.warn('trail lookup failed', e && e.message); return attempt(); });
     };
     return attempt();
   }
 
   /**
-   * Trails for a day: from its stored copy if it has one, otherwise
-   * downloaded and stored with the day.
+   * Trails and lifts for a day: from its stored copy if it has one,
+   * otherwise downloaded and stored with the day.
+   *
+   * Copies stored before lifts were looked up (version 1) are replaced when
+   * the network is allowed, and used as they are (trails, no lifts) when it
+   * is not or the download fails.
    *
    * @param {Object} meta the day
    * @param {Object} result its analysis (for the area to look up)
    * @param {boolean} allowNetwork false to use only a stored copy
-   * @returns {Promise<?Array<Object>>} null when there is no copy and the network is not allowed
+   * @returns {Promise<?{trails: Array, lifts: ?Array}>} null when there is no
+   *   copy and the network is not allowed
    */
   function trailsForDay(meta, result, allowNetwork) {
-    var stored = '', bbox = TR.bboxOfRuns(result);
+    var stored = '', bbox = TR.bboxOfRuns(result), old = null;
     try { stored = Bridge.readAux(meta.id, 'trails'); } catch (e) { stored = ''; }
     if (stored) {
       try {
@@ -891,14 +969,22 @@
         // A day can grow after its trails were stored (recording resumed
         // after lunch, on another part of the mountain): the stored copy is
         // used only if it covers every run.
-        if (data && data.v === 1 && Array.isArray(data.trails) && covers(data.bbox, bbox)) return Promise.resolve(data.trails);
+        if (data && Array.isArray(data.trails) && covers(data.bbox, bbox)) {
+          if (data.v === 2 && Array.isArray(data.lifts)) return Promise.resolve({ trails: data.trails, lifts: data.lifts });
+          if (data.v === 1) old = { trails: data.trails, lifts: null };
+        }
       } catch (e) { console.warn('stored trails unreadable', meta.id); }
     }
-    if (!allowNetwork) return Promise.resolve(null);
-    if (!bbox) return Promise.resolve([]);
-    return downloadTrails(bbox).then(function (trails) {
-      try { Bridge.writeAux(meta.id, 'trails', JSON.stringify({ v: 1, fetchedAt: Date.now(), bbox: bbox, trails: trails })); } catch (e) { console.warn('could not store trails', e); }
-      return trails;
+    if (!allowNetwork) return Promise.resolve(old);
+    if (!bbox) return Promise.resolve({ trails: [], lifts: [] });
+    return downloadTrails(bbox).then(function (got) {
+      try {
+        Bridge.writeAux(meta.id, 'trails', JSON.stringify({ v: 2, fetchedAt: Date.now(), bbox: bbox, trails: got.trails, lifts: got.lifts }));
+      } catch (e) { console.warn('could not store trails', e); }
+      return got;
+    }, function (e) {
+      if (old) return old;
+      throw e;
     });
   }
 
@@ -947,8 +1033,8 @@
       return breathe().then(function () {
         result = E.analyze(F.parseCsv(Bridge.read(m.id)), analyseOpts(m, false));
         return trailsForDay(m, result, navigator.onLine !== false);
-      }).then(function (trails) {
-        if (trails) rateDay(m, result, trails);
+      }).then(function (got) {
+        if (got) rateDay(m, result, got.trails);
       }).catch(function (e) {
         // Try again next time the app starts, not over and over now.
         trailsFailed[m.id] = true;
@@ -970,7 +1056,7 @@
       rows += '<tr><th scope="row">' + sign(l) + esc(LEVEL_NAME[l]) + '</th><td class="v">' + r.runs + '</td>' +
         '<td>' + vertNum(r.vertical) + ' ' + u.vertUnit + '</td><td>' + distNum(r.distance) + ' ' + u.distUnit + '</td></tr>';
     });
-    return '<table class="levels"><thead><tr><th scope="col">Trail</th><th scope="col">Runs</th><th scope="col">Vertical</th><th scope="col">Distance</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    return '<table class="levels"><thead><tr><th scope="col">Difficulty</th><th scope="col">Runs</th><th scope="col">Vertical</th><th scope="col">Distance</th></tr></thead><tbody>' + rows + '</tbody></table>';
   }
 
   // ------------------------------------------------------------------ Day view
@@ -1004,17 +1090,33 @@
     if (!D.result.totals.runs) { D.trailsState = 'none'; renderTrailBlock(); return; }
     D.trailsState = 'loading';
     renderTrailBlock();
-    trailsForDay(D.meta, D.result, allowNetwork).then(function (trails) {
-      if (S.day !== D) return;
-      if (!trails) { D.trailsState = 'offline'; renderTrailBlock(); return; }
-      D.matches = rateDay(D.meta, D.result, trails);
-      D.trailCount = trails.length;
+    var apply = function (got) {
+      if (S.day !== D || !got) return;
+      D.matches = rateDay(D.meta, D.result, got.trails);
+      D.liftNames = TR.matchLifts(D.result, got.lifts || []);
+      D.trailStats = TR.trailStats(D.result, D.matches);
+      D.trailCount = got.trails.length;
       D.trailsState = 'ready';
       renderTrailBlock();
+      renderTrailStats();
       renderSegTable();
+      redrawDayChart();
       if (Map3.map) Map3.refreshTrack();
+    };
+    // A stored copy shows at once. One stored before lifts were looked up
+    // is then refreshed in the background, so the lifts get their names
+    // without making the trails wait for the network.
+    trailsForDay(D.meta, D.result, false).then(function (stored) {
+      if (S.day !== D) return null;
+      apply(stored);
+      if (stored && stored.lifts) return null;
+      if (!allowNetwork) {
+        if (!stored) { D.trailsState = 'offline'; renderTrailBlock(); }
+        return null;
+      }
+      return trailsForDay(D.meta, D.result, true).then(apply);
     }).catch(function (e) {
-      if (S.day !== D) return;
+      if (S.day !== D || D.matches) return;   // a stored copy is showing: keep it
       D.trailsState = 'failed';
       D.trailsError = e && e.message;
       renderTrailBlock();
@@ -1047,12 +1149,9 @@
     var title = D.meta.note || D.meta.name || 'Ski day';
     var sub = dateLong(t0, off) + (D.meta.note && D.meta.name ? ', ' + D.meta.name : '');
     var html =
-      '<div class="day-head"><h1 id="day-title">' + esc(title) + '</h1><p>' + esc(sub) + '</p></div>' +
-      '<div class="profile"><canvas id="day-chart" aria-label="Altitude through the day"></canvas>' +
-        '<p class="scrub" id="scrub">Drag across the chart to read any moment.</p>' +
-        '<div class="legend" style="padding-bottom:10px"><span><i></i>Runs</span><span><i class="lift"></i>Lifts</span>' +
-        (T.drives ? '<span><i class="drive"></i>Driving</span>' : '') + '</div></div>' +
-      '<div class="rec-main" style="padding-top:14px">' +
+      '<div class="day-head"><div class="day-title"><h1 id="day-title">' + esc(title) + '</h1><p>' + esc(sub) + '</p></div>' +
+        '<button type="button" class="btn share" data-act="share" aria-label="Share this day">' + SHARE_ICON + 'Share</button></div>' +
+      '<div class="rec-main" style="padding-top:4px">' +
         '<div class="readout"><span class="num">' + vertNum(T.skiVertical) + '</span><span class="unit">' + u.vertUnit + '</span><span class="what">vertical skied</span></div>' +
         '<div class="readout second"><span class="num">' + speedNum(T.maxSpeed) + '</span><span class="unit">' + u.speedUnit + '</span><span class="what">top speed</span></div>' +
       '</div>' +
@@ -1065,13 +1164,19 @@
       ]) + '<p class="note" style="margin-top:10px">Altitude from ' +
         (T.altSource === 'baro' ? 'the barometer, levelled to GPS.' : D.meta.source === 'skiz' ? 'the Ski Tracks export.' : 'GPS.') +
         (T.drives ? ' ' + distNum(T.driveDistance) + ' ' + u.distUnit + ' of driving is left out of every total.' : '') + '</p></section>' +
+      '<div class="profile"><h2 class="profile-title">Altitude</h2><canvas id="day-chart" aria-label="Altitude through the day"></canvas>' +
+        '<p class="scrub" id="scrub">Drag across the chart to read any moment.</p>' +
+        '<div class="legend" id="chart-legend"></div></div>' +
       mapHtml() +
+      '<section class="block" id="photo-block" hidden></section>' +
       '<section class="block" id="trail-block"></section>' +
+      '<section class="block" id="trail-stats" hidden></section>' +
       '<section class="block"><div class="seg-switch" role="group" aria-label="Show">' +
         '<button type="button" data-table="run" aria-pressed="' + (D.table === 'run') + '">Runs</button>' +
         '<button type="button" data-table="lift" aria-pressed="' + (D.table === 'lift') + '">Lifts</button></div>' +
         '<div id="seg-table"></div></section>' +
       '<section class="block"><div class="btn-row">' +
+        '<button type="button" class="btn" data-act="share">Share</button>' +
         '<button type="button" class="btn" data-act="rename">Rename</button>' +
         '<button type="button" class="btn" data-act="kml">Export to Google Earth</button>' +
         '<button type="button" class="btn" data-act="gpx">Export GPX</button>' +
@@ -1079,15 +1184,91 @@
         '<button type="button" class="btn danger" data-act="delete">Delete day</button></div></section>';
     $('day-body').innerHTML = html;
     renderTrailBlock();
+    renderTrailStats();
     renderSegTable();
     redrawDayChart();
     buildMap();
+    loadPhotos(false);
   }
 
   function redrawDayChart() {
     var D = S.day, c = $('day-chart');
     if (!D || !c) return;
-    D.scale = drawProfile(c, D.series, D.result.segments, { axis: true, selected: D.selected, cursor: D.cursor, offMin: offsetOf(D.meta) });
+    D.scale = drawProfile(c, D.series, D.result.segments, {
+      axis: true, selected: D.selected, cursor: D.cursor, offMin: offsetOf(D.meta),
+      colourOf: D.matches ? function (k) { return levelColour(D, k); } : null
+    });
+    renderChartLegend();
+  }
+
+  /** The chart's key: runs by difficulty once the trails are loaded, otherwise just runs. */
+  function renderChartLegend() {
+    var D = S.day, box = $('chart-legend');
+    if (!D || !box) return;
+    var html = '';
+    if (D.matches) {
+      var seen = {};
+      D.result.segments.forEach(function (s, k) { if (s.type === 'run' && D.matches[k]) seen[D.matches[k].level] = true; });
+      TR.LEVELS.forEach(function (l) {
+        if (seen[l]) html += '<span><i style="border-top-color:' + LEVEL_COLOUR[l] + '"></i>' + esc(LEVEL_NAME[l]) + '</span>';
+      });
+    }
+    if (!html) html = '<span><i></i>Runs</span>';
+    html += '<span><i class="lift"></i>Lifts</span>' + (D.result.totals.drives ? '<span><i class="drive"></i>Driving</span>' : '');
+    box.innerHTML = html;
+  }
+
+  /** Sortable columns of the trails table; the first sort of each is the useful one (most, fastest, latest, A to Z). */
+  var TRAIL_SORTS = {
+    name: { label: 'Trail', desc: false, key: function (e) { return e.name.toLowerCase(); } },
+    times: { label: 'Times', desc: true, key: function (e) { return e.times; } },
+    speed: { label: 'Top', desc: true, key: function (e) { return e.topSpeed; } },
+    last: { label: 'Last', desc: true, key: function (e) { return e.last; } }
+  };
+
+  /**
+   * Every named trail skied in the day: how many times, the top speed on
+   * it and when it was last skied. Tap a heading to sort by it, again to
+   * reverse; tap a trail to see which runs used it.
+   */
+  function renderTrailStats() {
+    var D = S.day, box = $('trail-stats');
+    if (!D || !box) return;
+    var list = D.trailStats || [];
+    if (!list.length) { box.hidden = true; return; }
+    box.hidden = false;
+    var sort = Settings.get('trails.sort', { by: 'times', desc: true });
+    if (!TRAIL_SORTS[sort.by]) sort = { by: 'times', desc: true };
+    var key = TRAIL_SORTS[sort.by].key, dir = sort.desc ? -1 : 1;
+    var rows = list.slice().sort(function (a, b) {
+      var x = key(a), y = key(b);
+      if (x < y) return -dir;
+      if (x > y) return dir;
+      return b.times - a.times || a.name.localeCompare(b.name);   // ties: most skied, then A to Z
+    });
+    var u = units(), off = offsetOf(D.meta);
+    var head = Object.keys(TRAIL_SORTS).map(function (k) {
+      var on = sort.by === k;
+      return '<th scope="col" aria-sort="' + (on ? (sort.desc ? 'descending' : 'ascending') : 'none') + '">' +
+        '<button type="button" data-trailsort="' + k + '">' + TRAIL_SORTS[k].label + (k === 'speed' ? ' ' + units().speedUnit : '') +
+        '<span class="arrow" aria-hidden="true">' + (on ? (sort.desc ? '▼' : '▲') : '') + '</span></button></th>';
+    }).join('');
+    var body = rows.map(function (e) {
+      var open = D.trailOpen === e.name;
+      var html = '<tr data-trail="' + esc(e.name) + '" tabindex="0" role="button" aria-expanded="' + open + '"' + (open ? ' class="sel"' : '') + '>' +
+        '<th scope="row"><span class="tcell">' + sign(e.level) + '<span class="tname">' + esc(e.name) + '</span></span></th>' +
+        '<td class="v">' + e.times + '</td><td>' + speedNum(e.topSpeed) + '</td><td>' + esc(clock(e.last, off)) + '</td></tr>';
+      if (open) {
+        html += '<tr class="more"><td colspan="4">' + (e.times === 1 ? 'On run ' : 'On runs ') +
+          e.runs.map(function (k) {
+            var sg = D.result.segments[k];
+            return '<button type="button" class="link" data-seg="' + k + '">' + sg.number + '</button> (' + esc(clock(sg.tStart, off)) + ')';
+          }).join(', ') + '. First skied at ' + esc(clock(e.first, off)) + '; ' + shortDist(e.metres) + ' on it in all.</td></tr>';
+      }
+      return html;
+    }).join('');
+    box.innerHTML = '<h2>Trails skied</h2><table class="trails"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>' +
+      '<p class="note">Counted from each run\'s route. Top speed is the fastest moment on that trail.</p>';
   }
 
   function renderSegTable() {
@@ -1166,8 +1347,8 @@
     var ser = D.series, lo = 0, hi = ser.t.length - 1;
     while (lo < hi) { var mid = (lo + hi) >> 1; if (ser.t[mid] < t) lo = mid + 1; else hi = mid; }
     D.cursor = lo;
-    var u = units(), k = ser.seg[lo], seg = k >= 0 ? D.result.segments[k] : null;
-    var label = seg ? (seg.type === 'run' ? 'Run ' + seg.number : seg.type === 'lift' ? 'Lift ' + seg.number : 'Driving') : '';
+    var u = units();
+    var label = momentLabel(D, fixAt(D.result.fixes, ser.t[lo]));
     $('scrub').innerHTML = '<b>' + esc(clock(ser.t[lo], offsetOf(D.meta))) + '</b> &nbsp; ' + vertNum(ser.alt[lo]) + ' ' + u.vertUnit +
       ' &nbsp; ' + speedNum(ser.v[lo]) + ' ' + u.speedUnit + (label ? ' &nbsp; <b>' + esc(label) + '</b>' : '');
     redrawDayChart();
@@ -1237,6 +1418,8 @@
         '<div class="seg-switch" role="group" aria-label="Colour"><button type="button" data-mapcolour="type">Runs</button><button type="button" data-mapcolour="speed">Speed</button></div>' +
         '<select id="map-base" aria-label="Background">' + Object.keys(BASES).map(function (k) { return '<option value="' + k + '">' + BASES[k].label + '</option>'; }).join('') + '</select>' +
         '<button type="button" class="btn" data-act="map-replay" id="btn-replay">Replay</button>' +
+        '<button type="button" class="btn" data-act="replay-rate" id="btn-rate" aria-label="Replay speed">' + replayRate() + '×</button>' +
+        '<button type="button" class="btn" data-act="map-photos" id="btn-photos" aria-pressed="' + Settings.get('map.photos', true) + '" hidden>Photos</button>' +
       '</div></div>';
   }
 
@@ -1264,7 +1447,9 @@
         if (j + 1 < n && fx[j + 1].t - fx[j].t <= 60) coords.push([fx[j + 1].lon, fx[j + 1].lat]); // join to the next stretch
         var seg = fx[i].seg >= 0 ? segs[fx[i].seg] : null;
         var kind = seg ? seg.type : 'idle';
-        if (coords.length >= 2) lines.push({ type: 'Feature', properties: { kind: kind, seg: seg ? fx[i].seg : -1 }, geometry: { type: 'LineString', coordinates: coords } });
+        var props = { kind: kind, seg: seg ? fx[i].seg : -1 };
+        if (kind === 'run' && levelColour(D, fx[i].seg)) props.col = levelColour(D, fx[i].seg);
+        if (coords.length >= 2) lines.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: coords } });
         if (kind === 'run') {
           // Speed pieces of about three seconds each, coloured by their fastest moment.
           for (var p = i; p < j; p += 3 * stride) {
@@ -1349,7 +1534,7 @@
         { id: 'run-case', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 6 } },
         // Off-piste: a wide magenta edge under the run line, visible whether runs are coloured by type or by speed.
         { id: 'off', type: 'line', source: 'off', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': OFF_PISTE_COLOUR, 'line-width': 10, 'line-opacity': 0.95 } },
-        { id: 'run', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1f62e0', 'line-width': 3.4 } },
+        { id: 'run', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'col'], '#1f62e0'], 'line-width': 3.4 } },
         { id: 'speed', type: 'line', source: 'speed', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' }, paint: { 'line-color': speedColour, 'line-width': 3.6 } },
         { id: 'hit', type: 'line', source: 'track', filter: ['in', ['get', 'kind'], ['literal', ['run', 'lift']]], paint: { 'line-color': '#000000', 'line-width': 22, 'line-opacity': 0 } },
         { id: 'dot', type: 'circle', source: 'dot', paint: { 'circle-radius': 7, 'circle-color': '#ffffff', 'circle-stroke-color': COLORS.ink, 'circle-stroke-width': 2.5 } }
@@ -1455,7 +1640,12 @@
           '<div class="ramp-labels"><span>0</span><span>' + nf0.format(max / 2 * u.speed) + '</span><span>' + nf0.format(max * u.speed) + '+ ' + u.speedUnit + '</span></div>' +
           (this.hasOff() ? '<div class="legend-off"><i class="off"></i>Off-piste</div>' : '');
       } else {
-        box.innerHTML = '<span><i class="run"></i>Runs</span><span><i class="lift"></i>Lifts</span>' +
+        var D = S.day, seen = {}, html = '';
+        if (D && D.matches) D.result.segments.forEach(function (sg, k) { if (sg.type === 'run' && D.matches[k]) seen[D.matches[k].level] = true; });
+        TR.LEVELS.forEach(function (l) {
+          if (seen[l] && l !== 'none') html += '<span><i class="run" style="border-top-color:' + LEVEL_COLOUR[l] + '"></i>' + esc(LEVEL_NAME[l]) + '</span>';
+        });
+        box.innerHTML = (html || '<span><i class="run"></i>Runs</span>') + '<span><i class="lift"></i>Lifts</span>' +
           (this.hasOff() ? '<span><i class="off"></i>Off-piste</span>' : '');
       }
     },
@@ -1473,10 +1663,52 @@
       this.frame(500);
     },
 
+    /**
+     * Photo thumbnails on the map, at the place each photo was taken (from
+     * the track at the photo's time). Each is a button; tapping one opens
+     * the photo. Shown unless turned off with the Photos button.
+     */
+    setPhotos: function () {
+      var m = this.map, D = S.day;
+      (this.markers || []).forEach(function (mk) { mk.remove(); });
+      this.markers = [];
+      var btn = $('btn-photos');
+      var list = D && D.photos ? D.photos : [];
+      if (btn) { btn.hidden = !list.length; btn.setAttribute('aria-pressed', String(Settings.get('map.photos', true))); }
+      if (!m || !list.length || !Settings.get('map.photos', true) || !window.maplibregl) return;
+      var self = this;
+      this.pinsLoaded = 0;
+      list.forEach(function (ph, idx) {
+        var el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'photo-pin';
+        el.dataset.photo = String(idx);
+        el.setAttribute('aria-label', 'Photo at ' + clock(ph.t, offsetOf(D.meta)));
+        el.innerHTML = '<img alt="" decoding="async" src="' + esc(ph.thumb) + '">';
+        el.firstChild.addEventListener('load', function () { if (++self.pinsLoaded === list.length) console.info('photo pins loaded ' + list.length); });
+        // Keep the map from treating a tap on a photo as a tap on the track under it.
+        ['mousedown', 'touchstart', 'pointerdown'].forEach(function (n) { el.addEventListener(n, function (e) { e.stopPropagation(); }); });
+        self.markers.push(new window.maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([ph.lon, ph.lat]).addTo(m));
+      });
+    },
+
     dot: function (lat, lon) {
       var m = this.map;
       if (!m || !m.getSource('dot')) return;
       m.getSource('dot').setData(ok(lat) ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [lon, lat] } } : { type: 'FeatureCollection', features: [] });
+    },
+
+    /**
+     * Keep a point on screen: when it nears an edge, glide the map to centre
+     * it. Used by the replay so a zoomed-in map follows the skier.
+     */
+    follow: function (lat, lon) {
+      var m = this.map;
+      if (!m || !this.full || m.isMoving()) return;
+      var p = m.project([lon, lat]), c = m.getCanvas();
+      var w = c.clientWidth, h = c.clientHeight;
+      if (p.x > w * 0.15 && p.x < w * 0.85 && p.y > h * 0.2 && p.y < h * 0.72) return;
+      m.easeTo({ center: [lon, lat], duration: 700, freezeElevation: true });
     },
 
     interactive: function (on) {
@@ -1492,6 +1724,7 @@
   function destroyMap() {
     if (Map3.map) { try { Map3.map.remove(); } catch (e) { /* already gone */ } }
     Map3.map = null;
+    Map3.markers = [];
     Map3.full = false;
     Map3.replayFrom = null;
   }
@@ -1539,6 +1772,7 @@
       Map3.setBase(base);
       Map3.setColour(Settings.get('map.colour', 'type'));
       Map3.set3D(false, false, false);
+      Map3.setPhotos();
       if (S.day && S.day.selected >= 0) Map3.highlight();
     });
     map.on('click', 'hit', function (ev) {
@@ -1565,28 +1799,56 @@
 
   // ------------------------------------------------------------------ replay
 
-  /** Replay speed: a seven-hour day plays in three and a half minutes. */
-  var REPLAY_RATE = 120;
+  /**
+   * Replay speeds, times real time. Runs play at the chosen speed; lifts,
+   * stops and lunch play REPLAY_SKIP times faster, so the replay spends its
+   * time on the skiing. At 30x a three-minute run takes six seconds.
+   */
+  var REPLAY_RATES = [10, 30, 60, 120];
+  var REPLAY_SKIP = 6;
+
+  function replayRate() {
+    var r = Settings.get('replay.rate', 30);
+    return REPLAY_RATES.indexOf(r) >= 0 ? r : 30;
+  }
+
+  /** Step the replay speed to the next choice (10x, 30x, 60x, 120x, then back to 10x). */
+  function cycleReplayRate() {
+    var r = REPLAY_RATES[(REPLAY_RATES.indexOf(replayRate()) + 1) % REPLAY_RATES.length];
+    Settings.set('replay.rate', r);
+    var b = $('btn-rate');
+    if (b) b.textContent = r + '×';
+  }
 
   function startReplay() {
     var D = S.day, m = Map3.map;
     if (!D || !m) return;
     var fx = D.result.fixes;
     var t0 = fx[0].t, t1 = fx[fx.length - 1].t;
-    var R = Map3.replay = { t: Map3.replayFrom || t0, t1: t1, last: 0, raf: 0 };
+    var R = Map3.replay = { t: Map3.replayFrom || t0, t1: t1, last: 0, raf: 0, shown: 0, text: '' };
     $('btn-replay').textContent = 'Pause';
     $('map-readout').hidden = false;
-    var u = units(), off = offsetOf(D.meta);
+    var u = units(), off = offsetOf(D.meta), box = $('map-readout');
     var frame = function (now) {
       if (Map3.replay !== R) return;
-      if (R.last) R.t += (now - R.last) / 1000 * REPLAY_RATE;
+      var i = fixAt(fx, R.t), f = fx[i];
+      var onRun = f.seg >= 0 && D.result.segments[f.seg].type === 'run';
+      if (R.last) R.t += (now - R.last) / 1000 * replayRate() * (onRun ? 1 : REPLAY_SKIP);
       R.last = now;
       if (R.t >= R.t1) { Map3.replayFrom = null; stopReplay(); return; }
-      var f = fx[fixAt(fx, R.t)];
+      i = fixAt(fx, R.t); f = fx[i];
       Map3.dot(f.lat, f.lon);
-      var seg = f.seg >= 0 ? D.result.segments[f.seg] : null;
-      $('map-readout').textContent = clock(f.t, off) + ', ' + speedNum(f.v) + ' ' + u.speedUnit + ', ' + vertNum(f.sa) + ' ' + u.vertUnit +
-        (seg && seg.type !== 'drive' ? ', ' + (seg.type === 'run' ? 'run ' : 'lift ') + seg.number : '');
+      Map3.follow(f.lat, f.lon);
+      // The numbers change four times a second, not every frame, so they can be read.
+      if (now - R.shown >= 250) {
+        R.shown = now;
+        var v = 0, nv = 0;
+        for (var j = i; j >= 0 && fx[j].t > f.t - 3; j--) { v += fx[j].v; nv++; }   // speed over the last three seconds
+        var label = momentLabel(D, i);
+        var html = '<b>' + esc(label || 'Stopped') + '</b><span>' + esc(clock(f.t, off)) + ' · ' + speedNum(nv ? v / nv : f.v) + ' ' + u.speedUnit +
+          ' · ' + vertNum(f.sa) + ' ' + u.vertUnit + '</span>';
+        if (html !== R.text) { box.innerHTML = html; R.text = html; }
+      }
       Map3.replayFrom = R.t;
       R.raf = requestAnimationFrame(frame);
     };
@@ -1599,6 +1861,134 @@
     Map3.replay = null;
     var b = $('btn-replay');
     if (b) b.textContent = Map3.replayFrom ? 'Resume' : 'Replay';
+  }
+
+  // ------------------------------------------------------------------ photos
+
+  /**
+   * Photos taken during the open day, from the phone's gallery.
+   *
+   * Each photo is placed on the track where you were at the moment it was
+   * taken, so it needs no location of its own (many phones leave location
+   * out of photos, and a phone in a pocket often has a stale one). Photos
+   * taken up to ten minutes before the first fix or after the last are
+   * placed at the ends of the day.
+   *
+   * @param {boolean} ask ask for permission to read photos if the app has none
+   * @param {boolean} [answered] called back after the permission prompt
+   */
+  var PHOTO_SLACK = 600;   // seconds
+  function loadPhotos(ask, answered) {
+    var D = S.day, box = $('photo-block');
+    if (!D || !box || !D.result.fixes.length) return;
+    var access = 'none';
+    try { access = Bridge.photoAccess(); } catch (e) { access = 'none'; }
+    D.photoAccess = access;
+    if (access === 'none' || access === 'unsupported') {
+      if (ask && access === 'none') { Bridge.requestPhotos(); return; }
+      D.photos = [];
+      renderPhotoBlock(answered ? 'denied' : 'ask');
+      Map3.setPhotos();
+      return;
+    }
+    var fx = D.result.fixes, t0 = fx[0].t, t1 = fx[fx.length - 1].t, list = [];
+    try { list = Bridge.photosBetween(Math.round((t0 - PHOTO_SLACK) * 1000), Math.round((t1 + PHOTO_SLACK) * 1000)); } catch (e) { console.warn('photo lookup failed', e); }
+    D.photos = list.map(function (p) {
+      var t = Math.min(t1, Math.max(t0, p.t / 1000)), i = fixAt(fx, t), a = fx[Math.max(0, i - 1)], b = fx[i];
+      var u = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 0;
+      return {
+        id: p.id, t: p.t / 1000, i: i,
+        lat: a.lat + (b.lat - a.lat) * u, lon: a.lon + (b.lon - a.lon) * u,
+        thumb: Bridge.photoUrl(p.id, 'thumb'), view: Bridge.photoUrl(p.id, 'view')
+      };
+    }).sort(function (x, y) { return x.t - y.t; });
+    console.info('photos found ' + D.photos.length);
+    renderPhotoBlock(access);
+    Map3.setPhotos();
+  }
+
+  /** The strip of the day's photos under the map, or an offer to show them. */
+  function renderPhotoBlock(state) {
+    var D = S.day, box = $('photo-block');
+    if (!D || !box) return;
+    box.hidden = false;
+    var off = offsetOf(D.meta), html = '<h2>Photos</h2>';
+    if (state === 'ask' || state === 'denied') {
+      html += '<p class="note">' + (state === 'denied'
+        ? 'Photo access is off. Allow it in the app\'s settings to see photos from this day on the map.'
+        : 'Photos you took during this day can be shown on the map, where you took them.') + '</p>' +
+        '<div class="btn-row"><button type="button" class="btn" data-' + (state === 'denied' ? 'open="app"' : 'act="photos-allow"') + '>' +
+        (state === 'denied' ? 'Open app settings' : 'Show photos from this day') + '</button></div>';
+    } else if (!D.photos.length) {
+      html += '<p class="note">No photos ' + (state === 'partial' ? 'among the ones you chose were ' : '') + 'taken during this day.</p>';
+    } else {
+      var loaded = 0;
+      html += '<div class="photo-strip">' + D.photos.map(function (ph, idx) {
+        return '<button type="button" class="photo-thumb" data-photo="' + idx + '"><img alt="" loading="lazy" decoding="async" src="' + esc(ph.thumb) + '">' +
+          '<span>' + esc(clock(ph.t, off)) + '</span></button>';
+      }).join('') + '</div>';
+      setTimeout(function () {
+        Array.prototype.forEach.call(box.querySelectorAll('.photo-thumb img'), function (img) {
+          img.addEventListener('load', function () { if (++loaded === D.photos.length) console.info('photo thumbs loaded ' + loaded); });
+          img.addEventListener('error', function () { img.parentNode.classList.add('broken'); });
+        });
+      }, 0);
+    }
+    if (state === 'partial') html += '<div class="btn-row" style="margin-top:10px"><button type="button" class="btn" data-act="photos-allow">Choose more photos</button></div>';
+    box.innerHTML = html;
+  }
+
+  /** Full-screen view of one of the day's photos, with when and where it was taken. */
+  function openPhotoViewer(idx) {
+    var D = S.day;
+    if (!D || !D.photos || !D.photos[idx]) return;
+    var ph = D.photos[idx], u = units(), off = offsetOf(D.meta), f = D.result.fixes[ph.i];
+    var view = $('photo-view');
+    if (!view) {
+      view = document.createElement('div');
+      view.id = 'photo-view';
+      view.className = 'photo-view';
+      view.setAttribute('role', 'dialog');
+      view.setAttribute('aria-modal', 'true');
+      view.setAttribute('aria-label', 'Photo');
+      document.body.appendChild(view);
+      view.addEventListener('click', function (ev) {
+        var b = ev.target.closest('button');
+        if (!b) return;
+        ev.stopPropagation();
+        if (b.dataset.pv === 'close') closePhotoViewer();
+        if (b.dataset.pv === 'prev') openPhotoViewer(S.day.photoIdx - 1);
+        if (b.dataset.pv === 'next') openPhotoViewer(S.day.photoIdx + 1);
+        if (b.dataset.pv === 'gallery') Bridge.openPhoto(S.day.photos[S.day.photoIdx].id);
+        if (b.dataset.pv === 'where') {
+          var p2 = S.day.photos[S.day.photoIdx], k = S.day.result.fixes[p2.i].seg;
+          closePhotoViewer();
+          if (k >= 0 && S.day.selected !== k) selectSegment(k);
+          if (!Map3.full) setMapFull(true);
+        }
+      });
+    }
+    D.photoIdx = idx;
+    var label = momentLabel(D, ph.i);
+    view.innerHTML = '<img src="' + esc(ph.view) + '" alt="Photo taken at ' + esc(clock(ph.t, off)) + '">' +
+      '<div class="pv-top"><button type="button" class="btn" data-pv="close">Close</button>' +
+        '<span class="pv-count">' + (idx + 1) + ' of ' + D.photos.length + '</span></div>' +
+      '<div class="pv-bottom"><p><b>' + esc(clock(ph.t, off)) + '</b>' + (label ? ' · ' + esc(label) : '') +
+        (f ? ' · ' + vertNum(f.sa) + ' ' + u.vertUnit : '') + '</p>' +
+        '<div class="btn-row"><button type="button" class="btn" data-pv="prev"' + (idx > 0 ? '' : ' disabled') + ' aria-label="Previous photo">‹</button>' +
+        '<button type="button" class="btn" data-pv="where">On the map</button>' +
+        (Bridge.kind === 'android' ? '<button type="button" class="btn" data-pv="gallery">Open in Gallery</button>' : '') +
+        '<button type="button" class="btn" data-pv="next"' + (idx < D.photos.length - 1 ? '' : ' disabled') + ' aria-label="Next photo">›</button></div></div>';
+    view.hidden = false;
+    document.body.classList.add('photo-open');
+    var close = view.querySelector('[data-pv="close"]');
+    if (close) close.focus();
+  }
+
+  function closePhotoViewer() {
+    var view = $('photo-view');
+    if (view) { view.hidden = true; view.innerHTML = ''; }
+    document.body.classList.remove('photo-open');
   }
 
   // ------------------------------------------------------------------ exports
@@ -1641,10 +2031,223 @@
     if (m.loaded()) draw(); else m.once('idle', draw);
   }
 
+  // ------------------------------------------------------------------ shared report
+
+  /**
+   * Picture of the map showing the whole day from above, for the report.
+   * The map is briefly moved to frame the day in 2D without a selected run,
+   * read back, and put back where it was. Resolves to null without a map.
+   */
+  function mapSnapshot() {
+    var m = Map3.map, D = S.day;
+    if (!m || !D) return Promise.resolve(null);
+    var cam = { center: m.getCenter(), zoom: m.getZoom(), pitch: m.getPitch(), bearing: m.getBearing(), elevation: m.getCenterElevation() };
+    var terrain = m.getTerrain && m.getTerrain(), sel = D.selected;
+    return new Promise(function (resolve) {
+      var done = false;
+      var grab = function () {
+        if (done) return;
+        done = true;
+        var c = null;
+        try {
+          var src = m.getCanvas();
+          c = document.createElement('canvas');
+          c.width = src.width; c.height = src.height;
+          c.getContext('2d').drawImage(src, 0, 0);
+        } catch (e) { console.warn('map snapshot failed', e); c = null; }
+        if (terrain) m.setTerrain(terrain);
+        if (sel >= 0) Map3.highlight();
+        m.jumpTo(cam);
+        resolve(c);
+      };
+      try {
+        if (terrain) m.setTerrain(null);
+        if (sel >= 0) m.getSource('sel').setData({ type: 'FeatureCollection', features: [] });
+        Map3.dot(null, null);
+        var fit = m.cameraForBounds(Map3.dayBounds(), { padding: 28 });
+        m.setCenterElevation(0);
+        m.jumpTo({ center: fit.center, zoom: fit.zoom, pitch: 0, bearing: 0 });
+        m.once('idle', grab);
+        setTimeout(grab, 8000);   // tiles that never come (offline): use what is there
+      } catch (e) { console.warn('map snapshot failed', e); done = true; resolve(null); }
+    });
+  }
+
+  /** Draw a trail sign (circle, square, diamond, double diamond) centred at x, y. */
+  function drawSign(ctx, level, x, y, r) {
+    ctx.fillStyle = LEVEL_COLOUR[level] || COLORS.ink;
+    var diamond = function (cx) {
+      ctx.beginPath(); ctx.moveTo(cx, y - r); ctx.lineTo(cx + r, y); ctx.lineTo(cx, y + r); ctx.lineTo(cx - r, y); ctx.closePath(); ctx.fill();
+    };
+    if (level === 'green') { ctx.beginPath(); ctx.arc(x, y, r * 0.8, 0, Math.PI * 2); ctx.fill(); }
+    else if (level === 'blue') ctx.fillRect(x - r * 0.75, y - r * 0.75, r * 1.5, r * 1.5);
+    else if (level === 'black') diamond(x);
+    else if (level === 'double') { diamond(x - r * 0.85); diamond(x + r * 0.85); }
+    else { ctx.beginPath(); ctx.ellipse(x, y, r * 1.1, r * 0.65, 0, 0, Math.PI * 2); ctx.fill(); }
+  }
+
+  /** Shrink a font until the text fits the width. */
+  function fitFont(ctx, text, weight, size, maxW) {
+    for (; size > 12; size -= 2) {
+      ctx.font = weight + ' ' + size + 'px Archivo, system-ui, sans-serif';
+      if (ctx.measureText(text).width <= maxW) break;
+    }
+    return size;
+  }
+
+  /**
+   * The day as a picture to send to a friend: headline numbers, the map,
+   * the altitude profile, runs by difficulty and the most-skied trails.
+   * 1080 px wide, the width messaging apps show without shrinking.
+   *
+   * @returns {Promise<{canvas: HTMLCanvasElement, text: string, name: string}>}
+   */
+  function buildReport() {
+    var D = S.day, T = D.result.totals, u = units(), off = offsetOf(D.meta);
+    var title = D.meta.note || D.meta.name || 'Ski day';
+    var date = dateLong(ok(T.tStart) ? T.tStart : startSeconds(D.meta), off);
+    var trails = (D.trailStats || []).slice().sort(function (a, b) { return b.times - a.times || b.topSpeed - a.topSpeed; }).slice(0, 5);
+    var tally = D.matches && D.meta.trails ? D.meta.trails.tally : null;
+    return (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(mapSnapshot).then(function (snap) {
+      var W = 1080, P = 56, y = 0;
+      var mapH = snap ? Math.round(W * Math.min(0.9, snap.height / snap.width)) : 0;
+      var H = 250 + 330 + (mapH ? mapH + 20 : 0) + 370 + (tally ? 185 : 0) + (trails.length ? 90 + trails.length * 62 : 0) + 120;
+      var c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      var ctx = c.getContext('2d');
+      ctx.fillStyle = '#f2f5f7'; ctx.fillRect(0, 0, W, H);
+      ctx.textBaseline = 'alphabetic';
+
+      // Header: place and date on the ink band.
+      ctx.fillStyle = COLORS.ink; ctx.fillRect(0, 0, W, 250);
+      ctx.fillStyle = '#ffffff';
+      fitFont(ctx, title, '800', 84, W - 2 * P);
+      ctx.fillText(title, P, 128);
+      ctx.font = '500 38px Archivo, system-ui, sans-serif';
+      ctx.fillStyle = '#c9d6e4';
+      ctx.fillText(date, P, 192);
+      y = 250;
+
+      // Headline numbers.
+      var big = [[vertNum(T.skiVertical), u.vertUnit, 'vertical skied'], [speedNum(T.maxSpeed), u.speedUnit, 'top speed']];
+      var small = [[String(T.runs), '', T.runs === 1 ? 'run' : 'runs'], [distNum(T.skiDistance), u.distUnit, 'skied'],
+        [duration(T.skiTime), '', 'skiing'], [vertNum(T.maxAlt), u.vertUnit, 'highest point']];
+      big.forEach(function (b, k) {
+        var x = P + k * (W - 2 * P) / 2;
+        ctx.fillStyle = COLORS.ink; ctx.font = '800 112px Archivo, system-ui, sans-serif';
+        ctx.fillText(b[0], x, y + 140);
+        var wNum = ctx.measureText(b[0]).width;
+        ctx.font = '650 40px Archivo, system-ui, sans-serif'; ctx.fillStyle = COLORS.ink2;
+        ctx.fillText(b[1], x + wNum + 10, y + 140);
+        ctx.font = '520 32px Archivo, system-ui, sans-serif';
+        ctx.fillText(b[2], x, y + 186);
+      });
+      small.forEach(function (b, k) {
+        var colW = (W - 2 * P) / 4, x = P + k * colW, size = 50, wNum = 0, wUnit = 0;
+        for (; size > 24; size -= 2) {
+          ctx.font = '760 ' + size + 'px Archivo, system-ui, sans-serif'; wNum = ctx.measureText(b[0]).width;
+          ctx.font = '600 26px Archivo, system-ui, sans-serif'; wUnit = b[1] ? ctx.measureText(b[1]).width + 6 : 0;
+          if (wNum + wUnit <= colW - 18) break;
+        }
+        ctx.fillStyle = COLORS.ink; ctx.font = '760 ' + size + 'px Archivo, system-ui, sans-serif';
+        ctx.fillText(b[0], x, y + 272);
+        ctx.font = '600 26px Archivo, system-ui, sans-serif'; ctx.fillStyle = COLORS.ink2;
+        if (b[1]) ctx.fillText(b[1], x + wNum + 6, y + 272);
+        ctx.font = '500 26px Archivo, system-ui, sans-serif';
+        ctx.fillText(b[2], x, y + 308);
+      });
+      y += 330;
+
+      // The map.
+      if (mapH) {
+        var sh = Math.round(snap.width * mapH / W);
+        ctx.drawImage(snap, 0, Math.max(0, Math.round((snap.height - sh) / 2)), snap.width, Math.min(sh, snap.height), 0, y, W, mapH);
+        y += mapH + 20;
+      }
+
+      // Altitude through the day.
+      var prof = document.createElement('canvas');
+      drawProfile(prof, D.series, D.result.segments, {
+        axis: true, selected: -1, cursor: -1, offMin: off, width: W / 2, height: 150, dpr: 2,
+        colourOf: D.matches ? function (k) { return levelColour(D, k); } : null
+      });
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, y, W, 370);
+      ctx.fillStyle = COLORS.ink; ctx.font = '700 32px Archivo, system-ui, sans-serif';
+      ctx.fillText('Altitude', P, y + 46);
+      ctx.drawImage(prof, 0, y + 64);
+      y += 390;
+
+      // Runs by difficulty.
+      if (tally) {
+        ctx.fillStyle = COLORS.ink; ctx.font = '700 32px Archivo, system-ui, sans-serif';
+        ctx.fillText('Runs by difficulty', P, y + 40);
+        var levels = ['green', 'blue', 'black', 'double'], colW = (W - 2 * P) / 4;
+        levels.forEach(function (l, k) {
+          var x = P + k * colW;
+          drawSign(ctx, l, x + 22, y + 102, 20);
+          ctx.fillStyle = COLORS.ink; ctx.font = '780 56px Archivo, system-ui, sans-serif';
+          ctx.fillText(String(tally[l] ? tally[l].runs : 0), x + (l === 'double' ? 68 : 56), y + 122);
+        });
+        if (tally.off && tally.off.runs) {
+          ctx.fillStyle = OFF_PISTE_COLOUR; ctx.font = '600 28px Archivo, system-ui, sans-serif';
+          ctx.fillText('Off-piste: ' + shortDist(tally.off.distance) + ' on ' + tally.off.runs + (tally.off.runs === 1 ? ' run' : ' runs'), P, y + 172);
+        }
+        y += 185;
+      }
+
+      // Most-skied trails.
+      if (trails.length) {
+        ctx.fillStyle = COLORS.ink; ctx.font = '700 32px Archivo, system-ui, sans-serif';
+        ctx.fillText('Most skied', P, y + 50);
+        y += 90;
+        trails.forEach(function (e) {
+          drawSign(ctx, e.level, P + 18, y + 10, 15);
+          ctx.fillStyle = COLORS.ink;
+          var right = (e.times === 1 ? 'once' : e.times + ' times') + ' · ' + speedNum(e.topSpeed) + ' ' + u.speedUnit;
+          ctx.font = '520 30px Archivo, system-ui, sans-serif';
+          var rw = ctx.measureText(right).width;
+          ctx.fillStyle = COLORS.ink2; ctx.fillText(right, W - P - rw, y + 21);
+          ctx.fillStyle = COLORS.ink;
+          fitFont(ctx, e.name, '650', 34, W - 2 * P - 60 - rw - 20);
+          ctx.fillText(e.name, P + 52, y + 22);
+          y += 62;
+        });
+      }
+
+      // Footer: the app and the map credits.
+      ctx.fillStyle = COLORS.ink2; ctx.font = '520 22px Archivo, system-ui, sans-serif';
+      var base = Settings.get('map.base', 'topo');
+      var credit = mapH ? (BASES[base] ? BASES[base].attribution : '').replace(/<[^>]+>/g, '').replace(/&copy;/g, '©').replace(/&amp;/g, '&') : '';
+      ctx.fillText('Recorded with Ski Tracker' + (tally ? '. Trail data © OpenStreetMap contributors' : ''), P, H - 70);
+      if (credit) ctx.fillText(credit, P, H - 38);
+
+      var text = title + ', ' + date + ': ' + vertNum(T.skiVertical) + ' ' + u.vertUnit + ' vertical, ' + T.runs + (T.runs === 1 ? ' run, ' : ' runs, ') +
+        distNum(T.skiDistance) + ' ' + u.distUnit + ', top speed ' + speedNum(T.maxSpeed) + ' ' + u.speedUnit + '.' +
+        (trails.length ? ' Most skied: ' + trails[0].name + (trails[0].times > 1 ? ' (' + trails[0].times + ' times)' : '') + '.' : '');
+      var name = 'ski-' + wall(startSeconds(D.meta), off).toISOString().substring(0, 10) + '.png';
+      return { canvas: c, text: text, name: name };
+    });
+  }
+
+  /** Make the report and hand it to the phone's share sheet. */
+  var sharing = false;
+  function shareDay() {
+    if (sharing || !S.day) return;
+    sharing = true;
+    toast('Preparing the report…');
+    buildReport().then(function (r) {
+      var data = r.canvas.toDataURL('image/png');
+      Bridge.share(r.name, 'image/png', data.substring(data.indexOf(',') + 1), r.text);
+      console.info('report shared ' + r.canvas.width + 'x' + r.canvas.height);
+    }).catch(function (e) {
+      console.warn('report failed', e);
+      toast('The report could not be made.');
+    }).then(function () { sharing = false; });
+  }
+
   /** Google Earth file: runs coloured by trail difficulty when known. */
   function exportKml() {
     var D = S.day, u = units(), off = offsetOf(D.meta);
-    var LEVEL_COLOUR = { green: '#2e9e44', blue: '#2f7bff', black: '#111111', double: '#111111', freeride: '#f28c18', none: OFF_PISTE_COLOUR };
     var kml = F.toKml(D.meta, D.result, {
       title: function (s, k) {
         var m = D.matches && D.matches[k];
@@ -1672,6 +2275,13 @@
     if (act === 'map-image') return saveMapImage();
     if (act === 'map-replay') { if (Map3.replay) stopReplay(); else startReplay(); return; }
     if (act === 'trails-retry') { delete trailsFailed[D.meta.id]; return loadDayTrails(true); }
+    if (act === 'replay-rate') return cycleReplayRate();
+    if (act === 'share') return shareDay();
+    if (act === 'photos-allow') return loadPhotos(true);
+    if (act === 'map-photos') {
+      Settings.set('map.photos', !Settings.get('map.photos', true));
+      return Map3.setPhotos();
+    }
     if (act === 'kml') return exportKml();
     var base = 'ski-' + wall(startSeconds(D.meta), offsetOf(D.meta)).toISOString().substring(0, 10);
     if (act === 'gpx') {
@@ -1734,8 +2344,18 @@
   // ------------------------------------------------------------------ events
 
   document.addEventListener('click', function (ev) {
-    var t = ev.target.closest('button, tr[data-seg]');
+    var t = ev.target.closest('button, tr[data-seg], tr[data-trail]');
     if (!t) return;
+    if (t.classList.contains('link') && t.dataset.seg !== undefined) {
+      // A run number in the trails table: show that run on the map.
+      if (S.day.selected !== Number(t.dataset.seg)) selectSegment(Number(t.dataset.seg));
+      var mw = $('mapwrap');
+      if (mw) mw.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (t.dataset.trailsort) return sortTrails(t.dataset.trailsort);
+    if (t.dataset.trail !== undefined) return toggleTrail(t.dataset.trail);
+    if (t.dataset.photo !== undefined) return openPhotoViewer(Number(t.dataset.photo));
     if (t.dataset.tab) return show(t.dataset.tab);
     if (t.id === 'btn-start') { Bridge.start(); setTimeout(tick, 150); return; }
     if (t.id === 'btn-stop') { S.live.confirm = true; tick(); return; }
@@ -1760,13 +2380,31 @@
     }
   });
 
-  // Rows of the run table act as buttons for keyboard users too.
+  // Rows of the run and trail tables act as buttons for keyboard users too.
   document.addEventListener('keydown', function (ev) {
     if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('tr[data-seg]')) {
       ev.preventDefault();
       selectSegment(Number(ev.target.dataset.seg));
     }
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('tr[data-trail]')) {
+      ev.preventDefault();
+      toggleTrail(ev.target.dataset.trail);
+    }
+    if (ev.key === 'Escape' && $('photo-view') && !$('photo-view').hidden) closePhotoViewer();
   });
+
+  /** Sort the trails table by a column; the same column again reverses it. */
+  function sortTrails(by) {
+    var cur = Settings.get('trails.sort', { by: 'times', desc: true });
+    Settings.set('trails.sort', cur.by === by ? { by: by, desc: !cur.desc } : { by: by, desc: TRAIL_SORTS[by].desc });
+    renderTrailStats();
+  }
+
+  /** Show or hide the runs that used a trail. */
+  function toggleTrail(name) {
+    S.day.trailOpen = S.day.trailOpen === name ? null : name;
+    renderTrailStats();
+  }
 
   document.addEventListener('change', function (ev) {
     if (ev.target.id === 'season-pick') { S.season = Number(ev.target.value); renderDays(); }
@@ -1805,6 +2443,7 @@
     if (!ev) return;
     if (ev.type === 'saved') toast(ev.ok ? 'Saved ' + (ev.name || 'file') : 'Not saved');
     if (ev.type === 'message' && ev.text) toast(ev.text);
+    if (ev.type === 'photos' && S.view === 'day' && S.day) loadPhotos(false, true);
     tick();
     if (S.view === 'settings') renderSettings();
   };
@@ -1816,6 +2455,7 @@
   window.onNativeBack = function () {
     var dlg = $('dlg');
     if (dlg.open) { dlg.close('cancel'); return true; }
+    if ($('photo-view') && !$('photo-view').hidden) { closePhotoViewer(); return true; }
     if (Map3.full) { setMapFull(false); return true; }
     if (S.view === 'day') { show('days'); return true; }
     if (S.view !== 'record') { show('record'); return true; }

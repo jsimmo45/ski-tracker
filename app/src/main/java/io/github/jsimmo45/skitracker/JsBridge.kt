@@ -114,6 +114,43 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
         activity.runOnUiThread { activity.openSettings(what) }
     }
 
+    /**
+     * Hand a file to the phone's share sheet (the menu that slides up when
+     * you tap Share in most apps), with [text] as the message to go with it.
+     */
+    @JavascriptInterface
+    fun shareFile(name: String, mime: String, base64: String, text: String) {
+        guarded(Unit) {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            activity.runOnUiThread { activity.shareFile(name, mime, bytes, text) }
+        }
+    }
+
+    /** Whether the app may read the phone's photos: "all", "partial" (only ones the user picked) or "none". */
+    @JavascriptInterface
+    fun photoAccess(): String = guarded("none") { Photos.access(activity) }
+
+    /** Ask the user to let the app read photos; the answer comes back as a "photos" event. */
+    @JavascriptInterface
+    fun requestPhotoAccess() {
+        activity.runOnUiThread { activity.requestPhotoAccess() }
+    }
+
+    /** Photos taken between two times (ms since 1970, as strings), as JSON; see [Photos.between]. */
+    @JavascriptInterface
+    fun photosBetween(fromMs: String, toMs: String): String = guarded("[]") {
+        Photos.between(activity, fromMs.toLong(), toMs.toLong()).toString()
+    }
+
+    /** Open one photo in the phone's gallery app. */
+    @JavascriptInterface
+    fun openPhoto(id: String) {
+        guarded(Unit) {
+            val n = id.toLong()
+            activity.runOnUiThread { activity.openPhoto(n) }
+        }
+    }
+
     /** App version and device, as JSON. */
     @JavascriptInterface
     fun appInfo(): String = guarded("{}") {

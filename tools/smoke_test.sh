@@ -61,6 +61,7 @@ alive() { [ -n "$(adb shell pidof "$1" | tr -d '\r')" ]; }
 pid_of() { adb shell pidof "$1" | tr -d '\r'; }
 csv_files() { adb shell "run-as $PKG sh -c 'ls files/tracks/*.csv 2>/dev/null'" | tr -d '\r' | grep -c '\.csv$' || true; }
 has() { grep -q "$1" "$2"; }
+has_e() { grep -qE "$1" "$2"; }
 lacks() { ! grep -qE "$1" "$2"; }
 
 note "device: $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))"
@@ -71,6 +72,7 @@ note "PASS: install"
 adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2> /dev/null || true
+adb shell pm grant "$PKG" android.permission.READ_MEDIA_IMAGES 2> /dev/null || true
 adb shell settings put secure location_mode 3 2> /dev/null || true
 adb logcat -c
 adb emu geo fix -110.7000 44.1000 1400 10 0 > /dev/null
@@ -82,6 +84,8 @@ adb exec-out screencap -p > "$OUT/01-launch.png"
 adb shell am start -n "$ACTIVITY" --es debug start > /dev/null
 sleep 4
 feed 1 60
+# A photo "taken" during the recording, to check it shows on the day's map.
+adb shell am start -n "$ACTIVITY" --es debug add-test-photo > /dev/null
 adb exec-out screencap -p > "$OUT/02-recording.png"
 adb shell dumpsys activity services "$PKG" > "$OUT/services-recording.txt"
 check "recorder is a foreground service" has "isForeground=true" "$OUT/services-recording.txt"
@@ -147,6 +151,19 @@ check "the simulated descent was detected as one run" has '"runs":1,' "$OUT/meta
 # trails, and the emulator may have no network, so this is only reported.
 if grep -q "trails fetched" "$OUT/logcat.txt"; then note "info: $(grep -m1 -o 'trails fetched[^(]*' "$OUT/logcat.txt")"; else note "info: no trail lookup seen"; fi
 grep -oE "(trail lookup failed|Trail query (failed|timed out))[^(]*" "$OUT/logcat.txt" | sort | uniq -c | while read -r line; do note "info: $line"; done
+check "the photo taken during the recording is found" has "photos found 1" "$OUT/logcat.txt"
+check "its thumbnail is served to the map" has "photo pins loaded 1" "$OUT/logcat.txt"
+
+# Sharing a day opens the phone's share sheet with the report.
+adb shell am start -n "$ACTIVITY" --es debug share-day > /dev/null
+sleep 12
+adb exec-out screencap -p > "$OUT/05-share.png"
+adb shell dumpsys activity activities > "$OUT/activities-share.txt"
+adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-share.txt" || true
+check "the report is made" has "report shared" "$OUT/logcat-share.txt"
+check "the share sheet opens" has_e "ResumedActivity.*(Chooser|intentresolver)" "$OUT/activities-share.txt"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
 
 # Starting again on the same day carries on with that day's log.
 n5=$(fix_count)

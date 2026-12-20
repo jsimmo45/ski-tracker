@@ -21,7 +21,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.content.ClipData
 import org.json.JSONObject
+import java.io.File
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -197,8 +199,59 @@ class MainActivity : Activity() {
                 }
             }
             REQUEST_NOTIFICATIONS -> if (fine && startWhenGranted) requestStartRecording()
+            REQUEST_PHOTOS -> {
+                emit(JSONObject().put("type", "photos").put("access", Photos.access(this)))
+                return
+            }
         }
         emit(JSONObject().put("type", "state"))
+    }
+
+    // ------------------------------------------------------------------ photos and sharing
+
+    /** Ask for permission to read photos (on Android 14 the user may pick just some). */
+    fun requestPhotoAccess() {
+        requestPermissions(Photos.permissions(), REQUEST_PHOTOS)
+    }
+
+    /** Show one photo in the phone's gallery app. */
+    fun openPhoto(id: Long) {
+        try {
+            startActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(Photos.uriOf(id), "image/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "No app to show a photo", e)
+            message("No app on this phone can show the photo.")
+        }
+    }
+
+    /**
+     * Put a file in the app's share folder and open the phone's share sheet
+     * for it. The receiving app gets a one-off read grant through
+     * [ShareProvider]. Older shared files are cleared out first.
+     */
+    fun shareFile(name: String, mime: String, bytes: ByteArray, text: String) {
+        try {
+            val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "-").trimStart('.', '-').ifEmpty { "ski-tracker" }.take(100)
+            val dir = ShareProvider.dir(cacheDir).apply { mkdirs() }
+            val dayAgo = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+            dir.listFiles()?.forEach { if (it.lastModified() < dayAgo) it.delete() }
+            File(dir, safe).writeBytes(bytes)
+            val uri = ShareProvider.uriFor(packageName, safe)
+            val send = Intent(Intent.ACTION_SEND)
+                .setType(mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_TEXT, text)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // The clip carries the grant to the share sheet's preview and to the chosen app.
+            send.clipData = ClipData.newRawUri(safe, uri)
+            startActivity(Intent.createChooser(send, "Share this day"))
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not share $name", e)
+            message("This phone could not open the share menu.")
+        }
     }
 
     // ------------------------------------------------------------------ settings
@@ -337,7 +390,7 @@ class MainActivity : Activity() {
      * (see app/build.gradle.kts). They let that test drive the app without
      * tapping the screen:
      *
-     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer
+     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer|add-test-photo|share-day
      */
     private fun handleDebugIntent(intent: Intent?) {
         if (!resources.getBoolean(R.bool.test_hooks)) return
@@ -351,6 +404,12 @@ class MainActivity : Activity() {
             }
             // The documented way to make a WebView's renderer crash, for testing onRenderProcessGone.
             "crash-renderer" -> webView.post { webView.loadUrl("chrome://crash") }
+            "add-test-photo" -> Thread { Photos.addTestPhoto(this) }.start()
+            "share-day" -> webView.post {
+                webView.evaluateJavascript(
+                    "(function(){var b=document.querySelector('.day-head [data-act=\"share\"]');if(b)b.click();})()", null
+                )
+            }
         }
     }
 
@@ -362,6 +421,7 @@ class MainActivity : Activity() {
             if (url.host in OVERPASS_HOSTS) return proxyOverpass(request)
             if (url.host != APP_HOST) return null // map tiles: let the network answer
             val path = (url.path ?: "").trimStart('/')
+            if (path.startsWith("photo/")) return photo(path)
             if (path.isEmpty() || path.contains("..")) return notFound()
             return try {
                 val response = WebResourceResponse(mimeType(path), if (isText(path)) "utf-8" else null, assets.open(path))
@@ -418,6 +478,26 @@ class MainActivity : Activity() {
                 plain(502, "Bad Gateway", "The trail map service could not be reached.")
             } finally {
                 conn?.disconnect()
+            }
+        }
+
+        /**
+         * A photo from the phone's gallery, as a JPEG: photo/<id>/thumb for
+         * the map and the strip, photo/<id>/view for the full-screen view.
+         * Only ids of images the app is allowed to read are served.
+         */
+        private fun photo(path: String): WebResourceResponse {
+            val m = PHOTO_PATH.matchEntire(path) ?: return notFound()
+            val id = m.groupValues[1].toLongOrNull() ?: return notFound()
+            val max = if (m.groupValues[2] == "thumb") Photos.THUMB_PX else Photos.VIEW_PX
+            return try {
+                val bytes = Photos.jpeg(this@MainActivity, id, max)
+                WebResourceResponse("image/jpeg", null, 200, "OK", mapOf("Cache-Control" to "private, max-age=86400"), ByteArrayInputStream(bytes))
+            } catch (e: SecurityException) {
+                plain(403, "Forbidden", "No access to this photo.")
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not load photo $id", e)
+                notFound()
             }
         }
 
@@ -534,10 +614,13 @@ class MainActivity : Activity() {
         private val OVERPASS_HOSTS = setOf("overpass-api.de", "overpass.private.coffee")
         private const val OVERPASS_TIMEOUT_MS = 45_000
 
+        private val PHOTO_PATH = Regex("photo/([0-9]{1,19})/(thumb|view)")
+
         private const val REQUEST_LOCATION = 1
         private const val REQUEST_NOTIFICATIONS = 2
         private const val REQUEST_PICK = 3
         private const val REQUEST_SAVE = 4
+        private const val REQUEST_PHOTOS = 5
 
         /** Whether the notification permission has been requested in this process. */
         private var askedForNotifications = false

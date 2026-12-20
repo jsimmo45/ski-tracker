@@ -34,14 +34,26 @@ After that, updates install over each other as usual.
   of runs by trail difficulty (green, blue, black, double black).
   **Import days** reads Ski Tracks exports (`.skiz`), GPX files and this app's
   own fix logs, several at a time.
-- **A day**: altitude profile (drag across it to read any moment, and the map
-  follows), map, runs by difficulty and off-piste distance, and a table of
-  runs and lifts with each run's route (the trails it took, in order, and any
-  off-piste stretches). Tap a run to highlight it on the profile and map.
+- **A day**: the day's numbers, then the altitude profile (drag across it to
+  read any moment, and the map follows), the map, photos, runs by difficulty
+  and off-piste distance, a sortable table of every trail skied (times, top
+  speed, last time), and a table of runs and lifts with each run's route (the
+  trails it took, in order, and any off-piste stretches). Lifts are named
+  after the lift they followed. Tap a run to highlight it on the profile and
+  map. Runs are coloured by difficulty on the profile and the map.
+- **Photos**: tap "Show photos from this day" once to let the app read your
+  photos. Photos taken during the day then appear under the map and as
+  thumbnails on it, placed where you were when you took them (from the time
+  each was taken, so they need no location of their own). Tap one to see it.
+- **Share**: the Share button makes a picture of the day (numbers, map,
+  altitude, runs by difficulty, most-skied trails) and opens the phone's
+  share menu, so it can go to a friend by text, email or any other app.
 - **Map**: tap Open map for the full screen. 3D tilts the map over the
   terrain; Speed colours the track from blue (slow) to red (fast); Replay
-  plays the day back at 120 times real speed; Save image saves the view as a
-  picture with the day's numbers under it. Backgrounds: satellite (United
+  plays the day back (10, 30, 60 or 120 times real speed, with lifts and
+  stops skipped through faster, naming the trail or lift at each moment) and
+  follows you across the map; Save image saves the view as a picture with
+  the day's numbers under it. Backgrounds: satellite (United
   States only), topographic, street.
 - **Export**: GPX, the raw fix log, or a KML file that opens in Google Earth
   with each run coloured by its difficulty.
@@ -190,9 +202,12 @@ app. Network use, when the phone is online:
 - map tiles for the area on screen: satellite imagery from the USGS, the
   topographic map from OpenTopoMap, the street map from OpenStreetMap, and
   terrain heights from the AWS open data elevation tiles;
-- once per day of skiing, the OpenStreetMap ski trails around that day's runs,
-  from the Overpass service. The query contains only a rectangle around the
-  runs, and identifies the app, not you.
+- once per day of skiing, the OpenStreetMap ski trails and lifts around that
+  day's runs, from the Overpass service. The query contains only a rectangle
+  around the runs, and identifies the app, not you.
+
+Photos are read on the phone only, and only after you allow it; they are
+never uploaded. A shared report goes only where you send it.
 
 Android may include the app's data, and so your days, in the phone's Google
 account backup, as it does for most apps; this is controlled by the phone's

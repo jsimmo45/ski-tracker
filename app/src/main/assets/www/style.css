@@ -232,6 +232,8 @@ section.block > h2 {
 .profile { position: relative; background: var(--paper); border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 
 .profile canvas { display: block; width: 100%; height: 190px; touch-action: pan-y; }
+.profile .profile-title { padding: 14px var(--pad) 4px; font-size: 15px; font-weight: 680; color: var(--ink-2); }
+.profile .legend { padding-bottom: 12px; flex-wrap: wrap; row-gap: 4px; }
 
 .profile.mini canvas { height: 120px; }
 
@@ -273,6 +275,56 @@ section.block > h2 {
 .levels th:first-child { text-align: left; padding-left: 0; font-weight: 620; }
 .levels tbody th { font-size: 16px; }
 .levels td.v { font-weight: 760; font-stretch: 85%; font-size: 18px; }
+
+/* Trails skied: sortable by any column. Headings are buttons; the arrow shows the sort. */
+.trails { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.trails th, .trails td { padding: 0 0 0 8px; height: 48px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; font-size: 16px; }
+.trails thead th { height: auto; padding: 0; border-bottom: 1.5px solid var(--ink); }
+.trails thead th:nth-child(1) { width: auto; }
+.trails thead th:nth-child(2) { width: 4.4em; }
+.trails thead th:nth-child(3) { width: 4.8em; }
+.trails thead th:nth-child(4) { width: 5.4em; }
+.trails thead button { all: unset; box-sizing: border-box; display: flex; justify-content: flex-end; align-items: center; gap: 3px; width: 100%; min-height: 40px; padding: 0 0 0 8px;
+  font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.trails thead th:first-child button { justify-content: flex-start; padding-left: 0; }
+.trails thead th[aria-sort="ascending"] button, .trails thead th[aria-sort="descending"] button { color: var(--ink); }
+.trails thead button:focus-visible { outline: 3px solid var(--piste); outline-offset: -3px; }
+.trails .arrow { font-size: 10px; width: 10px; }
+/* Long trail names wrap to a second line rather than being cut off. */
+.trails tbody th { text-align: left; padding: 8px 0; font-weight: 620; white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }
+.trails tbody th .tcell { display: flex; align-items: center; }
+.trails tbody th .tname { min-width: 0; }
+.trails td.v { font-weight: 760; font-stretch: 85%; font-size: 18px; }
+.trails tr[data-trail] { cursor: pointer; }
+.trails tr.sel th, .trails tr.sel td { background: var(--piste-wash); }
+.trails tr.more td { height: auto; padding: 10px 8px 12px 0; text-align: left; white-space: normal; background: var(--piste-wash); color: var(--ink-2); font-size: 14.5px; }
+.link { all: unset; color: var(--piste); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; padding: 6px 2px; }
+.link:focus-visible { outline: 3px solid var(--piste); outline-offset: 1px; }
+
+/* Photos: a strip under the map, pins on the map, and a full-screen viewer. */
+.photo-strip { display: flex; gap: 10px; overflow-x: auto; padding: 4px 0 6px; scroll-snap-type: x proximity; }
+.photo-thumb { all: unset; flex: none; width: 104px; cursor: pointer; scroll-snap-align: start; text-align: center; }
+.photo-thumb img { display: block; width: 104px; height: 104px; object-fit: cover; border-radius: 6px; background: var(--rule); }
+.photo-thumb span { display: block; font-size: 13px; color: var(--ink-2); margin-top: 3px; }
+.photo-thumb.broken img { visibility: hidden; }
+.photo-thumb:focus-visible img { outline: 3px solid var(--piste); outline-offset: 2px; }
+.photo-pin { all: unset; display: block; width: 44px; height: 44px; padding: 2px; background: #fff; border-radius: 6px; box-shadow: 0 1px 4px rgba(18, 35, 59, 0.45); cursor: pointer; }
+.photo-pin img { display: block; width: 40px; height: 40px; object-fit: cover; border-radius: 4px; }
+.photo-pin::after { content: ""; position: absolute; left: 50%; bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-bottom: 0; border-top-color: #fff; }
+.photo-view { position: fixed; inset: 0; z-index: 80; background: #0b1420; display: flex; align-items: center; justify-content: center; }
+.photo-view[hidden] { display: none; }
+.photo-view img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.photo-view .pv-top { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: center;
+  padding: calc(10px + var(--safe-t)) 12px 10px; background: linear-gradient(rgba(11, 20, 32, 0.7), rgba(11, 20, 32, 0)); color: #fff; }
+.photo-view .pv-count { font-weight: 620; }
+.photo-view .pv-bottom { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 12px calc(12px + var(--safe-b)); background: linear-gradient(rgba(11, 20, 32, 0), rgba(11, 20, 32, 0.85)); color: #fff; }
+.photo-view .pv-bottom p { margin-bottom: 10px; color: #dbe5ef; }
+.photo-view .pv-bottom b { color: #fff; }
+.photo-view .btn { background: var(--paper); color: var(--ink); }
+.photo-view .btn[disabled] { opacity: 0.4; }
+.photo-view .btn-row .btn { flex: 1 1 auto; }
+.photo-view .btn-row .btn[data-pv="prev"], .photo-view .btn-row .btn[data-pv="next"] { flex: 0 0 52px; font-size: 26px; }
+body.photo-open { overflow: hidden; }
 #trail-block .note { margin-top: 10px; }
 #trail-block .btn { margin-top: 10px; }
 
@@ -319,7 +371,10 @@ section.block > h2 {
 
 /* ------------------------------------------------------------ day detail */
 
-.day-head { padding: 0 var(--pad) 14px; }
+.day-head { padding: 0 var(--pad) 14px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.day-title { min-width: 0; }
+.btn.share { flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; }
+.icon { width: 20px; height: 20px; fill: currentColor; flex: none; }
 
 .day-head h1 { font-size: 26px; font-weight: 780; font-stretch: 80%; line-height: 1.1; }
 
@@ -330,6 +385,8 @@ section.block > h2 {
 #map { height: 280px; background: #e9eef2; }
 
 .mapwrap .open-map { position: absolute; right: 10px; top: 10px; z-index: 5; background: var(--paper); }
+/* In the small map the key wraps rather than running under the Open map button. */
+.mapwrap:not(.full) .map-legend { max-width: calc(100% - 150px); row-gap: 2px; }
 
 .map-bar { display: none; }
 
@@ -353,9 +410,12 @@ section.block > h2 {
 
 .map-readout {
   position: absolute; left: 50%; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); z-index: 6;
-  padding: 7px 12px; border-radius: 6px; background: var(--ink); color: #fff;
-  font-size: 15px; font-weight: 620; white-space: nowrap;
+  padding: 8px 14px; border-radius: 6px; background: var(--ink); color: #fff;
+  font-size: 15px; font-weight: 560; white-space: nowrap; text-align: center;
+  max-width: calc(100% - 24px); min-width: 220px;
 }
+.map-readout b { display: block; font-size: 17px; font-weight: 720; overflow: hidden; text-overflow: ellipsis; }
+.map-readout span { display: block; color: #c9d6e4; font-variant-numeric: tabular-nums; }
 
 /* Full-screen map: the preview is too small to pan with gloves on. */
 .mapwrap.full { position: fixed; inset: 0; z-index: 50; border: 0; }
@@ -370,6 +430,7 @@ section.block > h2 {
 .mapwrap.full .map-bar.top { top: 0; padding-top: calc(10px + var(--safe-t)); background: linear-gradient(rgba(18, 35, 59, 0.45), rgba(18, 35, 59, 0)); }
 .mapwrap.full .map-bar.bottom { bottom: 0; padding-bottom: calc(12px + var(--safe-b)); background: var(--paper); border-top: 1px solid var(--rule); }
 .mapwrap.full .map-bar .btn { background: var(--paper); min-height: 46px; padding: 0 14px; }
+.mapwrap.full .map-bar .btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
 .mapwrap.full .map-bar.bottom { gap: 8px 6px; }
 .mapwrap.full .map-bar.bottom .btn { padding: 0 12px; }
 .mapwrap.full .map-bar .seg-switch { margin: 0; flex: none; }

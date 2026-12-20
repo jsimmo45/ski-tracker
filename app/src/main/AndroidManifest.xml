@@ -16,6 +16,14 @@
     <!-- Map tiles and trail maps. Tracks never leave the phone; a trail map
          query sends only the rough area of the day's runs. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Photos taken during a day, shown on its map (asked for only when the
+         user taps "Show photos from this day"). Android 14 lets the user pick
+         which photos; 13 asks for images; older versions for storage. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- Required on purpose: without a GPS receiver there is nothing to record. -->
     <uses-feature
@@ -52,6 +60,13 @@
             android:exported="false"
             android:process=":recorder"
             android:foregroundServiceType="location" />
+
+        <!-- Hands a shared report to the app it is shared with; see ShareProvider. -->
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="${applicationId}.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

@@ -241,3 +241,62 @@ test('season tallies add up off-piste skiing', () => {
   const sum = T.addTally(T.addTally(T.addTally({}, a), b), { blue: { runs: 1, vertical: 1, distance: 1 } });
   assert.deepEqual(sum.off, { runs: 3, distance: 420 });
 });
+
+test('lifts in the trail answer are read separately and named after the lift they followed', () => {
+  const day = S.syntheticDay({ seed: 7, laps: 'AB' });
+  const res = E.analyze(day.fixes);
+  const liftKs = res.segments.map((s, k) => s.type === 'lift' ? k : -1).filter(k => k >= 0);
+  assert.ok(liftKs.length >= 2);
+  // Each lift's line drawn from its own fixes (every 10th), 10 m to one side, plus a decoy far away.
+  const lineOf = k => {
+    const s = res.segments[k], c = [];
+    for (let i = s.a0; i <= s.a1; i += 10) c.push([res.fixes[i].lat, res.fixes[i].lon]);
+    return shiftEast(c, 10);
+  };
+  const geometry = c => c.map(p => ({ lat: p[0], lon: p[1] }));
+  const json = { elements: [
+    { type: 'way', id: 1, tags: { aerialway: 'chair_lift', name: 'Ballhooter' }, geometry: geometry(lineOf(liftKs[0])) },
+    { type: 'way', id: 2, tags: { aerialway: 'gondola', name: 'Skyline' }, geometry: geometry(lineOf(liftKs[1])) },
+    { type: 'way', id: 3, tags: { aerialway: 'chair_lift', name: 'Decoy' }, geometry: geometry(shiftEast(lineOf(liftKs[0]), 900)) },
+    { type: 'way', id: 4, tags: { aerialway: 'station' }, geometry: geometry(lineOf(liftKs[0])) },
+    { type: 'way', id: 5, tags: { 'piste:type': 'downhill', 'piste:difficulty': 'easy', name: 'Run' }, geometry: geometry(lineOf(liftKs[0])) }
+  ] };
+  const lifts = T.parseLifts(json);
+  assert.deepEqual(lifts.map(l => l.name).sort(), ['Ballhooter', 'Decoy', 'Skyline']);
+  assert.deepEqual(T.parseOverpass(json).map(t => t.name), ['Run'], 'lifts are not trails');
+  const named = T.matchLifts(res, lifts);
+  assert.equal(named[liftKs[0]].name, 'Ballhooter');
+  assert.equal(named[liftKs[1]].name, 'Skyline');
+  assert.equal(named[liftKs[0]].kind, 'chair_lift');
+  assert.deepEqual(T.matchLifts(res, []), {});
+  assert.ok(/aerialway/.test(T.overpassQuery({ s: 1, w: 2, n: 3, e: 4 })));
+});
+
+test('trail statistics count each run once and keep the top speed and the last time on each trail', () => {
+  const { res, k, line } = oneRun(4);
+  const a = Math.floor(line.length * 0.5);
+  const trails = [
+    { id: 'u', name: 'Upper', level: 'blue', area: false, c: shiftEast(line.slice(0, a + 1), 8) },
+    { id: 'l', name: 'Lower', level: 'black', area: false, c: shiftEast(line.slice(a), 8) }
+  ];
+  const m = T.matchRuns(res, trails);
+  // The same run counted under a second key stands in for a second lap of the same trails.
+  const seg = res.segments[k];
+  const res2 = Object.assign({}, res, { segments: res.segments.concat([Object.assign({}, seg, { number: 99 })]) });
+  const k2 = res2.segments.length - 1;
+  const stats = T.trailStats(res2, Object.assign({}, m, { [k2]: m[k] }));
+  const by = Object.fromEntries(stats.map(e => [e.name, e]));
+  assert.deepEqual(Object.keys(by).sort(), ['Lower', 'Upper']);
+  assert.equal(by.Upper.times, 2);
+  assert.deepEqual(by.Upper.runs, [k, k2]);
+  assert.equal(by.Lower.level, 'black');
+  const route = m[k].route;
+  const upper = route.find(r => r.name === 'Upper');
+  let vmax = 0;
+  for (let i = upper.i0; i <= upper.i1; i++) vmax = Math.max(vmax, res.fixes[i].v);
+  assert.ok(Math.abs(by.Upper.topSpeed - vmax) < 1e-9);
+  assert.equal(by.Upper.last, res.fixes[upper.i0].t);
+  assert.ok(by.Lower.first > by.Upper.first);
+  assert.ok(by.Upper.metres > 0);
+  assert.deepEqual(T.trailStats(res, {}), []);
+});

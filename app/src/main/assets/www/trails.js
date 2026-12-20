@@ -18,6 +18,9 @@
  *   advanced       black diamond
  *   expert,extreme double black diamond
  *   freeride       off-piste (an orange oval on North American maps)
+ *
+ * The same query brings the area's lifts (OpenStreetMap's aerialway key),
+ * so lift rides can be named too.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -30,6 +33,9 @@
 
   /** How hard each level is, for picking a run's hardest trail. Freeride ranks with black. */
   var RANK = { green: 1, blue: 2, black: 3, freeride: 3, double: 4 };
+
+  /** OpenStreetMap aerialway values that carry skiers uphill. */
+  var LIFT_KINDS = ['chair_lift', 'gondola', 'cable_car', 'mixed_lift', 'drag_lift', 't-bar', 'j-bar', 'platter', 'rope_tow', 'magic_carpet'];
 
   var FROM_OSM = {
     novice: 'green', easy: 'green', intermediate: 'blue', advanced: 'black',
@@ -110,6 +116,7 @@
     return '[out:json][timeout:30];(' +
       'way["piste:type"="downhill"](' + box + ');' +
       'relation["piste:type"="downhill"](' + box + ');' +
+      'way["aerialway"~"^(' + LIFT_KINDS.join('|') + ')$"](' + box + ');' +
       ');out body geom;';
   }
 
@@ -154,7 +161,8 @@
     var ways = {}, order = [];
     var elements = (json && json.elements) || [];
     elements.forEach(function (el) {
-      if (el.type !== 'way' || !el.geometry) return;
+      // Lifts come in the same answer; they are read by parseLifts().
+      if (el.type !== 'way' || !el.geometry || !el.tags || el.tags['piste:type'] !== 'downhill') return;
       var c = el.geometry.filter(function (p) { return p && isFinite(p.lat) && isFinite(p.lon); })
         .map(function (p) { return [round6(p.lat), round6(p.lon)]; });
       if (c.length < 2) return;
@@ -181,6 +189,24 @@
       });
     });
     return order.map(function (k) { return ways[k]; });
+  }
+
+  /**
+   * The lifts in an Overpass answer.
+   *
+   * @param {Object} json parsed Overpass response
+   * @returns {Array<{id: string, name: string, kind: string, c: number[][]}>}
+   */
+  function parseLifts(json) {
+    var out = [];
+    ((json && json.elements) || []).forEach(function (el) {
+      if (el.type !== 'way' || !el.geometry || !el.tags || LIFT_KINDS.indexOf(el.tags.aerialway) < 0) return;
+      var c = el.geometry.filter(function (p) { return p && isFinite(p.lat) && isFinite(p.lon); })
+        .map(function (p) { return [round6(p.lat), round6(p.lon)]; });
+      if (c.length < 2) return;
+      out.push({ id: 'w' + el.id, name: el.tags.name || el.tags.ref || '', kind: el.tags.aerialway, c: c });
+    });
+    return out;
   }
 
   // ------------------------------------------------------------------ matching
@@ -363,7 +389,7 @@
       });
       out[k] = {
         level: level, name: named.length ? named[0].name : '', matched: total > 0 ? matched / total : 0, byLevel: byLevel, trails: list,
-        route: route.map(function (r) { return { name: r.name, level: r.level, metres: r.metres, off: r.off }; }),
+        route: route.map(function (r) { return { name: r.name, level: r.level, metres: r.metres, off: r.off, i0: r.i0, i1: r.i1 }; }),
         off: off, offRanges: offRanges, known: true
       };
     });
@@ -458,6 +484,87 @@
     return t;
   }
 
+  /**
+   * Name each lift ride after the mapped lift it followed.
+   *
+   * A ride follows a lift if most of its fixes lie close to the lift's line
+   * (a chairlift's cable runs straight, and GPS on a chair stays within a
+   * few tens of metres of it). The lift with the most fixes close by wins,
+   * if at least `share` of them are.
+   *
+   * @param {Object} result SkiEngine.analyze() output
+   * @param {Array} lifts from parseLifts()
+   * @param {Object} [opts] reach (m, default 45), share (default 0.6)
+   * @returns {Object<number, {name: string, kind: string}>} keyed by segment index; rides that matched no lift are absent
+   */
+  function matchLifts(result, lifts, opts) {
+    var reach = (opts && opts.reach) || 45, share = (opts && opts.share) || 0.6, out = {};
+    if (!lifts || !lifts.length || !result.fixes.length) return out;
+    var f0 = result.fixes[Math.floor(result.fixes.length / 2)];
+    var kx = 111320 * Math.cos(f0.lat * Math.PI / 180), ky = 110540;
+    var proj = function (lat, lon) { return [(lon - f0.lon) * kx, (lat - f0.lat) * ky]; };
+    var lines = lifts.map(function (l) { return l.c.map(function (p) { return proj(p[0], p[1]); }); });
+    var near = function (pt, line) {
+      for (var i = 1; i < line.length; i++) {
+        var ax = line[i - 1][0], ay = line[i - 1][1], dx = line[i][0] - ax, dy = line[i][1] - ay;
+        var len2 = dx * dx + dy * dy, u = len2 > 0 ? ((pt[0] - ax) * dx + (pt[1] - ay) * dy) / len2 : 0;
+        u = u < 0 ? 0 : u > 1 ? 1 : u;
+        var ex = ax + u * dx - pt[0], ey = ay + u * dy - pt[1];
+        if (ex * ex + ey * ey <= reach * reach) return true;
+      }
+      return false;
+    };
+    result.segments.forEach(function (s, k) {
+      if (s.type !== 'lift') return;
+      var step = Math.max(1, Math.floor((s.a1 - s.a0) / 60)), pts = [];
+      for (var i = s.a0; i <= s.a1; i += step) pts.push(proj(result.fixes[i].lat, result.fixes[i].lon));
+      var best = -1, bestShare = 0;
+      lines.forEach(function (line, li) {
+        var hits = 0;
+        pts.forEach(function (pt) { if (near(pt, line)) hits++; });
+        var f = pts.length ? hits / pts.length : 0;
+        if (f > bestShare) { bestShare = f; best = li; }
+      });
+      if (best >= 0 && bestShare >= share) out[k] = { name: lifts[best].name, kind: lifts[best].kind };
+    });
+    return out;
+  }
+
+  /**
+   * Every named trail skied in a day, from the runs' routes: how many runs
+   * used it, the top speed on it, and when it was first and last skied.
+   * A trail skied twice within one run (left and rejoined) counts once for
+   * that run. Pieces of one trail mapped with different ratings count as
+   * one trail, under the hardest.
+   *
+   * @param {Object} result SkiEngine.analyze() output
+   * @param {Object} matches matchRuns() output
+   * @returns {Array<{name: string, level: ?string, times: number, runs: number[],
+   *   topSpeed: number, first: number, last: number, metres: number}>}
+   *   runs are segment indices in time order; first and last are times (s)
+   *   the trail was entered; topSpeed in m/s; unsorted
+   */
+  function trailStats(result, matches) {
+    var by = {}, fx = result.fixes;
+    result.segments.forEach(function (s, k) {
+      var m = matches && matches[k];
+      if (s.type !== 'run' || !m || !m.route) return;
+      m.route.forEach(function (r) {
+        if (r.off || !r.name || !(r.i1 >= r.i0)) return;
+        var e = by[r.name];
+        if (!e) e = by[r.name] = { name: r.name, level: null, times: 0, runs: [], topSpeed: 0, first: Infinity, last: -Infinity, metres: 0 };
+        if (r.level && (!e.level || (RANK[r.level] || 0) > (RANK[e.level] || 0))) e.level = r.level;
+        if (e.runs[e.runs.length - 1] !== k) { e.runs.push(k); e.times++; }
+        e.metres += r.metres;
+        var t = fx[r.i0].t;
+        if (t < e.first) e.first = t;
+        if (t > e.last) e.last = t;
+        for (var i = r.i0; i <= r.i1; i++) if (fx[i].v > e.topSpeed) e.topSpeed = fx[i].v;
+      });
+    });
+    return Object.keys(by).map(function (n) { return by[n]; });
+  }
+
   /** Add one tally into another (for season totals). */
   function addTally(into, t) {
     LEVELS.forEach(function (l) {
@@ -478,7 +585,10 @@
     overpassQuery: overpassQuery,
     overpassUrl: overpassUrl,
     parseOverpass: parseOverpass,
+    parseLifts: parseLifts,
     matchRuns: matchRuns,
+    matchLifts: matchLifts,
+    trailStats: trailStats,
     tally: tally,
     addTally: addTally
   };
