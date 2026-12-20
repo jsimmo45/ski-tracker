@@ -152,7 +152,8 @@ check "the simulated descent was detected as one run" has '"runs":1,' "$OUT/meta
 if grep -q "trails fetched" "$OUT/logcat.txt"; then note "info: $(grep -m1 -o 'trails fetched[^(]*' "$OUT/logcat.txt")"; else note "info: no trail lookup seen"; fi
 grep -oE "(trail lookup failed|Trail query (failed|timed out))[^(]*" "$OUT/logcat.txt" | sort | uniq -c | while read -r line; do note "info: $line"; done
 check "the photo taken during the recording is found" has "photos found 1" "$OUT/logcat.txt"
-check "its thumbnail is served to the map" has "photo pins loaded 1" "$OUT/logcat.txt"
+# Shown as a pin on the map, or (if the emulator's WebView has no WebGL for the map) in the strip under it.
+check "its thumbnail is served to the page" has_e "photo (pins|thumbs) loaded 1" "$OUT/logcat.txt"
 
 # Sharing a day opens the phone's share sheet with the report.
 adb shell am start -n "$ACTIVITY" --es debug share-day > /dev/null
