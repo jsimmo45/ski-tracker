@@ -49,6 +49,13 @@
   /** Vertical or altitude in the user's unit, as a bare number string. */
   function vertNum(m) { return ok(m) ? nf0.format(m * units().vert) : '–'; }
   function distNum(m) { return ok(m) ? nf1.format(m * units().dist) : '–'; }
+
+  /** A short length with its unit: feet or metres up to 1,000, then miles or kilometres. */
+  function shortDist(m) {
+    var u = units();
+    if (!ok(m)) return '–';
+    return m * u.vert < 1000 ? nf0.format(Math.round(m * u.vert / 10) * 10) + ' ' + u.vertUnit : distNum(m) + ' ' + u.distUnit;
+  }
   function speedNum(v) { return ok(v) ? nf1.format(v * units().speed) : '–'; }
 
   /** "1 h 24 min" for long spans, "3:05" for short ones. */
@@ -111,8 +118,51 @@
 
   var LEVEL_NAME = {
     green: 'Green', blue: 'Blue', black: 'Black', double: 'Double black',
-    freeride: 'Off-piste', none: 'Not on a mapped trail'
+    freeride: 'Freeride route', none: 'Not on a mapped trail'
   };
+
+  /** Colour for off-piste stretches, on the map and in text. Also in style.css (.offp). */
+  var OFF_PISTE_COLOUR = '#c8177e';
+
+  /**
+   * A run's route as text: the trails it followed in order, with its
+   * off-piste stretches. Short form for the run list (named trails and
+   * "off-piste" only, as HTML); long form for the run's details (every
+   * piece, with its length).
+   *
+   * @param {Object} m one run's entry from TR.matchRuns()
+   * @param {boolean} full long form
+   * @param {boolean} [plain] text without HTML (for files)
+   */
+  function routeText(m, full, plain) {
+    if (!m || !m.known || !m.route || !m.route.length) return '';
+    var b = function (x) { return plain ? x : '<b>' + esc(x) + '</b>'; };
+    var offp = function (x) { return plain ? x : '<span class="offp">' + esc(x) + '</span>'; };
+    var parts = [];
+    m.route.forEach(function (r) {
+      var lvl = r.level && LEVEL_NAME[r.level] ? LEVEL_NAME[r.level].toLowerCase() : '';
+      if (r.off) {
+        parts.push(full ? offp('off-piste') + ' ' + shortDist(r.metres) : offp('off-piste'));
+      } else if (r.name) {
+        parts.push(full ? b(r.name) + (lvl ? ' (' + lvl + ')' : '') : (plain ? r.name : esc(r.name)));
+      } else if (full) {
+        parts.push('unnamed ' + (lvl || 'trail'));
+      }
+    });
+    // The short form drops unnamed trails, which can leave repeats side by side.
+    if (!full) parts = parts.filter(function (x, i) { return i === 0 || x !== parts[i - 1]; });
+    return parts.join(' → ');
+  }
+
+  /** One line on off-piste skiing for a day's or a season's tally; "" without trail data. */
+  function offPisteLine(tally) {
+    var o = tally && tally.off;
+    if (!o) return '';
+    if (!o.runs) return '<p class="note">No off-piste skiing: every run stayed on mapped trails.</p>';
+    return '<p class="note"><span class="offp">Off-piste</span>: <b>' + shortDist(o.distance) + '</b> on <b>' + o.runs + '</b> ' +
+      (o.runs === 1 ? 'run' : 'runs') + '. Counted from stretches of ' + shortDist(TR.DEFAULTS.minOffMetres) +
+      ' or more away from every trail on the map, and freeride routes; a trail missing from the map counts too.</p>';
+  }
 
   /** The North American trail sign for a level, drawn in CSS (see .lvl in style.css). */
   function sign(level) {
@@ -716,7 +766,7 @@
     ]) + '</section>';
     if (T.rated) {
       var missing = T.days - T.rated;
-      html += '<section class="block"><h2>Runs by difficulty</h2>' + levelTable(T.tally) +
+      html += '<section class="block"><h2>Runs by difficulty</h2>' + levelTable(T.tally) + offPisteLine(T.tally) +
         (missing ? '<p class="note">' + missing + (missing === 1 ? ' day has' : ' days have') + ' no trail ratings yet. They are looked up when the phone is online.</p>' : '') +
         '</section>';
     }
@@ -976,8 +1026,8 @@
     if (!D || !box) return;
     var html = '<h2>Runs by difficulty</h2>';
     if (D.trailsState === 'ready') {
-      html += levelTable(D.meta.trails.tally) +
-        '<p class="note">' + (D.trailCount ? 'Ratings from OpenStreetMap trail data. A run counts under the hardest trail it spent at least a quarter of its distance on.'
+      html += levelTable(D.meta.trails.tally) + (D.trailCount ? offPisteLine(D.meta.trails.tally) : '') +
+        '<p class="note">' + (D.trailCount ? 'Ratings from OpenStreetMap trail data. A run counts under the hardest trail it spent at least a quarter of its distance on. Tap a run below for its route.'
           : 'OpenStreetMap has no ski trails mapped here, so these runs have no rating.') + '</p>';
     } else if (D.trailsState === 'loading') {
       html += '<p class="note">Looking up trails…</p>';
@@ -1055,17 +1105,19 @@
     rows.forEach(function (r) {
       var s = r[0], k = r[1], sel = k === D.selected;
       var m = run && D.matches ? D.matches[k] : null;
-      html += '<tr data-seg="' + k + '" tabindex="0" role="button" aria-expanded="' + sel + '" class="' + (sel ? 'sel' : '') + (s.open ? ' open' : '') + '">' +
+      var route = routeText(m, false);
+      if (route && m.off > 0) route += ' <span class="sep">·</span> <span class="offp">' + shortDist(m.off) + ' off-piste</span>';
+      html += '<tr data-seg="' + k + '" tabindex="0" role="button" aria-expanded="' + sel + '" class="' + (sel ? 'sel' : '') + (s.open ? ' open' : '') + (route ? ' has-route' : '') + '">' +
         '<td>' + (m ? sign(m.level) : '') + s.number + '</td><td>' + esc(clock(s.tStart, off)) + '</td>' +
         '<td class="v">' + vertNum(s.vertical) + ' ' + u.vertUnit + '</td>' +
         '<td>' + distNum(s.distance) + ' ' + u.distUnit + '</td>' +
         '<td>' + (run ? speedNum(s.maxSpeed) + ' ' + u.speedUnit : duration(s.elapsed)) + '</td></tr>';
+      // The route under each run: tapping it selects the run, but it is not a second tab stop.
+      if (route) html += '<tr class="route' + (sel ? ' sel' : '') + '" data-seg="' + k + '"><td colspan="5"><div>' + route + '</div></td></tr>';
       if (sel) {
         var trails = '';
-        if (m && m.trails.length) {
-          var named = m.trails.filter(function (t) { return t.name && t.metres >= 60; }).slice(0, 3);
-          if (named.length) trails = 'On ' + named.map(function (t) { return '<b>' + esc(t.name) + '</b>' + (t.level ? ' (' + esc(LEVEL_NAME[t.level] || t.level).toLowerCase() + ')' : ''); }).join(', ') + '. ';
-        }
+        var full = routeText(m, true);
+        if (full) trails = 'Route: ' + full + '. ';
         html += '<tr class="more"><td colspan="5">' + trails + (run
           ? '<b>' + duration(s.moving) + '</b> skiing, <b>' + duration(s.elapsed) + '</b> start to finish. ' +
             'Average <b>' + speedNum(s.avgSpeed) + ' ' + u.speedUnit + '</b>. Steepest pitch <b>' + nf0.format(s.maxSlope) + '°</b>. '
@@ -1224,7 +1276,28 @@
         }
         i = j + 1;
       }
-      return { lines: { type: 'FeatureCollection', features: lines }, speed: { type: 'FeatureCollection', features: pieces } };
+      return { lines: { type: 'FeatureCollection', features: lines }, speed: { type: 'FeatureCollection', features: pieces }, off: this.offData() };
+    },
+
+    /** GeoJSON for the off-piste stretches of the day's runs (empty until the trails are matched). */
+    offData: function () {
+      var D = S.day, fx = D.result.fixes, feats = [];
+      if (D.matches) {
+        Object.keys(D.matches).forEach(function (k) {
+          (D.matches[k].offRanges || []).forEach(function (r) {
+            var c = [];
+            for (var i = r[0]; i <= r[1]; i++) c.push([fx[i].lon, fx[i].lat]);
+            if (c.length >= 2) feats.push({ type: 'Feature', properties: { seg: Number(k) }, geometry: { type: 'LineString', coordinates: c } });
+          });
+        });
+      }
+      return { type: 'FeatureCollection', features: feats };
+    },
+
+    /** Whether the open day has any off-piste stretch to show. */
+    hasOff: function () {
+      var D = S.day;
+      return !!(D && D.matches && Object.keys(D.matches).some(function (k) { return D.matches[k].off > 0; }));
     },
 
     bounds: function (from, to) {
@@ -1255,6 +1328,7 @@
         hill: { type: 'raster-dem', tiles: DEM.tiles, tileSize: 256, maxzoom: 15, encoding: 'terrarium' },
         track: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         speed: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        off: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         sel: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         dot: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
       };
@@ -1273,6 +1347,8 @@
         { id: 'lift-case', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'lift'], paint: { 'line-color': '#ffffff', 'line-width': 4.5, 'line-opacity': 0.9 } },
         { id: 'lift', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'lift'], paint: { 'line-color': COLORS.ink, 'line-width': 2.2, 'line-dasharray': [2.5, 2] } },
         { id: 'run-case', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 6 } },
+        // Off-piste: a wide magenta edge under the run line, visible whether runs are coloured by type or by speed.
+        { id: 'off', type: 'line', source: 'off', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': OFF_PISTE_COLOUR, 'line-width': 10, 'line-opacity': 0.95 } },
         { id: 'run', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#1f62e0', 'line-width': 3.4 } },
         { id: 'speed', type: 'line', source: 'speed', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' }, paint: { 'line-color': speedColour, 'line-width': 3.6 } },
         { id: 'hit', type: 'line', source: 'track', filter: ['in', ['get', 'kind'], ['literal', ['run', 'lift']]], paint: { 'line-color': '#000000', 'line-width': 22, 'line-opacity': 0 } },
@@ -1286,6 +1362,8 @@
       var d = this.trackData();
       this.map.getSource('track').setData(d.lines);
       this.map.getSource('speed').setData(d.speed);
+      this.map.getSource('off').setData(d.off);
+      this.legend();
     },
 
     setColour: function (mode) {
@@ -1374,9 +1452,11 @@
       if (Settings.get('map.colour', 'type') === 'speed') {
         var u = units(), max = SPEED_STOPS[SPEED_STOPS.length - 1][0];
         box.innerHTML = '<div class="ramp" style="background:linear-gradient(90deg,' + SPEED_STOPS.map(function (s) { return s[1] + ' ' + (s[0] / max * 100) + '%'; }).join(',') + ')"></div>' +
-          '<div class="ramp-labels"><span>0</span><span>' + nf0.format(max / 2 * u.speed) + '</span><span>' + nf0.format(max * u.speed) + '+ ' + u.speedUnit + '</span></div>';
+          '<div class="ramp-labels"><span>0</span><span>' + nf0.format(max / 2 * u.speed) + '</span><span>' + nf0.format(max * u.speed) + '+ ' + u.speedUnit + '</span></div>' +
+          (this.hasOff() ? '<div class="legend-off"><i class="off"></i>Off-piste</div>' : '');
       } else {
-        box.innerHTML = '<span><i class="run"></i>Runs</span><span><i class="lift"></i>Lifts</span>';
+        box.innerHTML = '<span><i class="run"></i>Runs</span><span><i class="lift"></i>Lifts</span>' +
+          (this.hasOff() ? '<span><i class="off"></i>Off-piste</span>' : '');
       }
     },
 
@@ -1564,7 +1644,7 @@
   /** Google Earth file: runs coloured by trail difficulty when known. */
   function exportKml() {
     var D = S.day, u = units(), off = offsetOf(D.meta);
-    var LEVEL_COLOUR = { green: '#2e9e44', blue: '#2f7bff', black: '#111111', double: '#111111', freeride: '#f28c18' };
+    var LEVEL_COLOUR = { green: '#2e9e44', blue: '#2f7bff', black: '#111111', double: '#111111', freeride: '#f28c18', none: OFF_PISTE_COLOUR };
     var kml = F.toKml(D.meta, D.result, {
       title: function (s, k) {
         var m = D.matches && D.matches[k];
@@ -1574,7 +1654,9 @@
         var m = D.matches && D.matches[k];
         return vertNum(s.vertical) + ' ' + u.vertUnit + ' vertical, ' + distNum(s.distance) + ' ' + u.distUnit +
           (s.type === 'run' ? ', top speed ' + speedNum(s.maxSpeed) + ' ' + u.speedUnit : ', ' + duration(s.elapsed)) +
-          (m && LEVEL_NAME[m.level] && m.level !== 'none' ? '. ' + LEVEL_NAME[m.level] + '.' : '');
+          (m && LEVEL_NAME[m.level] && m.level !== 'none' ? '. ' + LEVEL_NAME[m.level] + '.' : '') +
+          (m && routeText(m, false, true) ? ' Route: ' + routeText(m, false, true) + '.' : '') +
+          (m && m.off > 0 ? ' Off-piste ' + shortDist(m.off) + '.' : '');
       },
       runColour: function (s, k) { var m = D.matches && D.matches[k]; return m ? LEVEL_COLOUR[m.level] || null : null; }
     });

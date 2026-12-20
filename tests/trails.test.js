@@ -154,3 +154,90 @@ test('season tallies add up day tallies', () => {
   assert.equal(sum.none.runs, 1);
   assert.equal(sum.double.runs, 0);
 });
+
+/** One clean run, its line (every 5th fix), and the analysed day. */
+function oneRun(seed) {
+  const day = S.syntheticDay({ seed, laps: 'A' });
+  const res = E.analyze(day.fixes);
+  const k = res.segments.findIndex(x => x.type === 'run');
+  return { res, k, line: runLines(day)[0] };
+}
+
+/** Length (m) of a [lat, lon] polyline. */
+function lengthOf(c) {
+  let d = 0;
+  for (let i = 1; i < c.length; i++) {
+    const dy = (c[i][0] - c[i - 1][0]) * M_LAT, dx = (c[i][1] - c[i - 1][1]) * 111320 * Math.cos(c[i][0] * Math.PI / 180);
+    d += Math.hypot(dx, dy);
+  }
+  return d;
+}
+
+test('a run\'s route lists its trails in order, with the stretch it skied off every trail', () => {
+  const { res, k, line } = oneRun(4);
+  const a = Math.floor(line.length * 0.35), b = Math.floor(line.length * 0.65);
+  const gap = lengthOf(line.slice(a, b + 1));
+  assert.ok(gap > 250, `gap ${gap}`);
+  const trails = [
+    { id: 'u', name: 'Upper', level: 'blue', area: false, c: shiftEast(line.slice(0, a + 1), 8) },
+    { id: 'l', name: 'Lower', level: 'black', area: false, c: shiftEast(line.slice(b), 8) }
+  ];
+  const m = T.matchRuns(res, trails)[k];
+  assert.deepEqual(m.route.map(r => r.off ? 'off' : r.name), ['Upper', 'off', 'Lower']);
+  // The ends of the gap are within reach of the trails, so a little less than the gap is off-piste.
+  assert.ok(m.off > gap * 0.6 && m.off < gap * 1.05, `off ${m.off} of a ${gap} m gap`);
+  assert.equal(m.offRanges.length, 1);
+  const [i0, i1] = m.offRanges[0];
+  const seg = res.segments[k];
+  assert.ok(i0 > seg.a0 && i1 < seg.a1 && i0 < i1);
+  assert.equal(m.known, true);
+  const t = T.tally(res, { [k]: m });
+  assert.equal(t.off.runs, 1);
+  assert.ok(Math.abs(t.off.distance - m.off) < 1e-6);
+  // Shorter than the threshold, the same stretch is GPS wander, counted as the trail before it.
+  const m2 = T.matchRuns(res, trails, { minOffMetres: gap * 2 })[k];
+  assert.deepEqual(m2.route.map(r => r.off ? 'off' : r.name), ['Upper', 'Lower']);
+  assert.equal(m2.off, 0);
+  assert.equal(m2.offRanges.length, 0);
+});
+
+test('off-trail stretches at the very start or end of a run need to be longer to count', () => {
+  const { res, k, line } = oneRun(5);
+  const a = Math.floor(line.length * 0.2);
+  // No trail mapped for the first fifth of the run (as at a lift's top station).
+  const trails = [{ id: 'r', name: 'Rest', level: 'blue', area: false, c: shiftEast(line.slice(a), 8) }];
+  const x = T.matchRuns(res, trails, { minOffMetres: 1, minOffEdgeMetres: 1 })[k].off;
+  assert.ok(x > 30, `off at the start ${x}`);
+  assert.equal(T.matchRuns(res, trails, { minOffMetres: 1, minOffEdgeMetres: x + 1 })[k].off, 0);
+  assert.ok(Math.abs(T.matchRuns(res, trails, { minOffMetres: x + 1, minOffEdgeMetres: 1 })[k].off - x) < 1e-6);
+  const r = T.matchRuns(res, trails, { minOffMetres: 1, minOffEdgeMetres: x + 1 })[k].route;
+  assert.deepEqual(r.map(p => p.name), ['Rest']);
+});
+
+test('a short trail crossing is folded into the route; unnamed trails keep their level', () => {
+  const { res, k, line } = oneRun(6);
+  const a = Math.floor(line.length * 0.5);
+  const trails = [
+    { id: 'p', name: 'Main', level: 'blue', area: false, c: shiftEast(line.slice(0, a + 1), 8) },
+    { id: 'x', name: 'Crossing', level: 'black', area: false, c: shiftEast(line.slice(a, a + 2), 2) },
+    { id: 'q', name: '', level: 'green', area: false, c: shiftEast(line.slice(a + 1), 8) }
+  ];
+  const m = T.matchRuns(res, trails, { stickiness: 0, minRouteMetres: lengthOf(line.slice(a, a + 2)) + 20 })[k];
+  assert.deepEqual(m.route.map(r => [r.name, r.level]), [['Main', 'blue'], ['', 'green']]);
+  assert.equal(m.off, 0);
+});
+
+test('without trail data nothing is said about off-piste', () => {
+  const { res, k } = oneRun(4);
+  const m = T.matchRuns(res, [])[k];
+  assert.equal(m.known, false);
+  assert.equal(m.off, 0);
+  assert.deepEqual(m.route, []);
+  assert.equal(T.tally(res, { [k]: m }).off.runs, 0);
+});
+
+test('season tallies add up off-piste skiing', () => {
+  const a = { off: { runs: 2, distance: 300 } }, b = { off: { runs: 1, distance: 120 } };
+  const sum = T.addTally(T.addTally(T.addTally({}, a), b), { blue: { runs: 1, vertical: 1, distance: 1 } });
+  assert.deepEqual(sum.off, { runs: 3, distance: 420 });
+});

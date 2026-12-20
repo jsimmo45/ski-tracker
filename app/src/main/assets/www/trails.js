@@ -49,12 +49,18 @@
     minMatched: 0.3,
     /** Only steps at this speed (m/s) or more count, as for the engine's ski distance. */
     minSpeed: 1.5,
+    /** A stretch away from every mapped trail counts as off-piste only if it is at least this long (m); shorter ones are GPS wander or a trail's edge. */
+    minOffMetres: 50,
+    /** ...or this long (m) at the very start or end of a run, where lift stations and base areas are often left unmapped. */
+    minOffEdgeMetres: 120,
+    /** In a run's route, a trail followed for less than this (m) is folded into its neighbour (a crossing, a merge). */
+    minRouteMetres: 60,
     /** Margin (m) added around the day's track when asking for trail data. */
     margin: 250
   };
 
   /** Bump when matching changes in a way that alters stored tallies. */
-  var VERSION = 1;
+  var VERSION = 2;
 
   var OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 
@@ -276,7 +282,7 @@
     result.segments.forEach(function (s, k) { if (s.type === 'run') runs.push(k); });
     if (!runs.length) return out;
     if (!trails || !trails.length) {
-      runs.forEach(function (k) { out[k] = { level: 'none', name: '', matched: 0, byLevel: {}, trails: [] }; });
+      runs.forEach(function (k) { out[k] = { level: 'none', name: '', matched: 0, byLevel: {}, trails: [], route: [], off: 0, offRanges: [], known: false }; });
       return out;
     }
     var mid = fx[Math.floor(fx.length / 2)];
@@ -292,6 +298,7 @@
       var seg = result.segments[k];
       var perTrail = {}, total = 0, matched = 0, current = -1;
       var prev = null;
+      var on = [], steps = [];   // per fix of the run: trail index (-1 = none) and metres credited
       for (var i = seg.a0; i <= seg.a1; i++) {
         var p = ix.proj(fx[i].lat, fx[i].lon);
         var step = prev ? Math.sqrt((p[0] - prev[0]) * (p[0] - prev[0]) + (p[1] - prev[1]) * (p[1] - prev[1])) : 0;
@@ -310,11 +317,14 @@
           best = -1;
         }
         current = best;
+        on.push(best);
+        steps.push(step);
         if (best >= 0) {
           perTrail[best] = (perTrail[best] || 0) + step;
           matched += step;
         }
       }
+      var route = buildRoute(trails, seg.a0, on, steps, o);
       var byLevel = {}, list = [];
       for (var t in perTrail) {
         var tr = trails[t];
@@ -347,10 +357,82 @@
         }
       }
       var named = list.filter(function (e) { return e.name; });
-      out[k] = { level: level, name: named.length ? named[0].name : '', matched: total > 0 ? matched / total : 0, byLevel: byLevel, trails: list };
+      var off = 0, offRanges = [];
+      route.forEach(function (r) {
+        if (r.off || r.level === 'freeride') { off += r.metres; offRanges.push([r.i0, r.i1]); }
+      });
+      out[k] = {
+        level: level, name: named.length ? named[0].name : '', matched: total > 0 ? matched / total : 0, byLevel: byLevel, trails: list,
+        route: route.map(function (r) { return { name: r.name, level: r.level, metres: r.metres, off: r.off }; }),
+        off: off, offRanges: offRanges, known: true
+      };
     });
     trails.forEach(function (t) { delete t._pts; delete t._bb; });
     return out;
+  }
+
+  /**
+   * A run's route: the trails it followed, in order, with the stretches away
+   * from every mapped trail between them.
+   *
+   * Consecutive fixes on the same trail (same name and level; unnamed
+   * trails of one level count as one) become one piece. Then, so that GPS
+   * wander does not chop the route up:
+   *   1. a stretch off every trail shorter than minOffMetres (minOffEdgeMetres
+   *      at either end of the run) is counted as part of the trail before it
+   *      (or after it, at the start of a run);
+   *   2. a trail followed for less than minRouteMetres (a crossing, a short
+   *      link) is folded into the piece before it (or after it);
+   *   3. neighbouring pieces that are now the same are joined.
+   * Distances are the matcher's moving distance, not the engine's.
+   *
+   * @param {Array} trails as for matchRuns()
+   * @param {number} a0 index of the run's first fix
+   * @param {number[]} on trail index for each fix of the run, -1 for none
+   * @param {number[]} steps metres credited to each fix
+   * @param {Object} o options
+   * @returns {Array<{name: string, level: ?string, metres: number, off: boolean, i0: number, i1: number}>}
+   *   i0 and i1 are fix indices in the day, for drawing
+   */
+  function buildRoute(trails, a0, on, steps, o) {
+    var pieces = [];
+    var keyOf = function (t) {
+      if (t < 0) return 'off';
+      var tr = trails[t];
+      return (tr.name ? 'n:' + tr.name : 'u:') + '|' + (tr.level || '');
+    };
+    for (var j = 0; j < on.length; j++) {
+      var key = keyOf(on[j]), last = pieces[pieces.length - 1];
+      if (last && last.key === key) {
+        last.i1 = a0 + j; last.metres += steps[j];
+      } else {
+        var tr = on[j] >= 0 ? trails[on[j]] : null;
+        pieces.push({ key: key, name: tr ? tr.name || '' : '', level: tr ? tr.level || null : null, off: !tr, metres: steps[j], i0: a0 + j, i1: a0 + j });
+      }
+    }
+    var fold = function (isShort) {
+      var outP = [];
+      for (var q = 0; q < pieces.length; q++) {
+        var pc = pieces[q];
+        if (isShort(pc, q === 0 || q === pieces.length - 1) && (outP.length || q + 1 < pieces.length)) {
+          if (outP.length) {
+            var before = outP[outP.length - 1];
+            before.i1 = pc.i1; before.metres += pc.metres;
+          } else {
+            var after = pieces[q + 1];
+            after.i0 = pc.i0; after.metres += pc.metres;
+          }
+          continue;
+        }
+        var prevP = outP[outP.length - 1];
+        if (prevP && prevP.key === pc.key) { prevP.i1 = pc.i1; prevP.metres += pc.metres; } else outP.push(pc);
+      }
+      pieces = outP;
+    };
+    fold(function (pc, atEnd) { return pc.off && pc.metres < (atEnd ? o.minOffEdgeMetres : o.minOffMetres); });
+    fold(function (pc) { return !pc.off && pc.metres < o.minRouteMetres; });
+    fold(function () { return false; });   // join neighbours that are now the same
+    return pieces;
   }
 
   /**
@@ -358,16 +440,20 @@
    *
    * @param {Object} result output of SkiEngine.analyze()
    * @param {Object} matches output of matchRuns()
-   * @returns {Object<string, {runs: number, vertical: number, distance: number}>} keyed by LEVELS
+   * @returns {Object} keyed by LEVELS, each {runs, vertical, distance}; plus
+   *   off: {runs, distance}, the runs that went off-piste (away from every
+   *   mapped trail, or on a freeride route) and how far, in metres
    */
   function tally(result, matches) {
     var t = {};
     LEVELS.forEach(function (l) { t[l] = { runs: 0, vertical: 0, distance: 0 }; });
+    t.off = { runs: 0, distance: 0 };
     result.segments.forEach(function (s, k) {
       if (s.type !== 'run') return;
       var m = matches[k], l = m ? m.level : 'none';
       if (!t[l]) l = 'none';
       t[l].runs++; t[l].vertical += s.vertical; t[l].distance += s.distance;
+      if (m && m.off > 0) { t.off.runs++; t.off.distance += m.off; }
     });
     return t;
   }
@@ -379,6 +465,8 @@
       if (!t || !t[l]) return;
       into[l].runs += t[l].runs || 0; into[l].vertical += t[l].vertical || 0; into[l].distance += t[l].distance || 0;
     });
+    into.off = into.off || { runs: 0, distance: 0 };
+    if (t && t.off) { into.off.runs += t.off.runs || 0; into.off.distance += t.off.distance || 0; }
     return into;
   }
 

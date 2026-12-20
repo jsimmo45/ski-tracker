@@ -35,8 +35,9 @@ After that, updates install over each other as usual.
   **Import days** reads Ski Tracks exports (`.skiz`), GPX files and this app's
   own fix logs, several at a time.
 - **A day**: altitude profile (drag across it to read any moment, and the map
-  follows), map, runs by difficulty, and a table of runs and lifts. Tap a run
-  to highlight it on the profile and map and see which trails it was on.
+  follows), map, runs by difficulty and off-piste distance, and a table of
+  runs and lifts with each run's route (the trails it took, in order, and any
+  off-piste stretches). Tap a run to highlight it on the profile and map.
 - **Map**: tap Open map for the full screen. 3D tilts the map over the
   terrain; Speed colours the track from blue (slow) to red (fast); Replay
   plays the day back at 120 times real speed; Save image saves the view as a
@@ -101,7 +102,17 @@ point, counting only the parts where you were moving. A run is rated by the
 hardest trail it spent at least a quarter of its distance (or 400 m) on;
 trails mapped as `novice` or `easy` count as green, `intermediate` as blue,
 `advanced` as black and `expert` or `extreme` as double black. Off-piste and
-unmapped runs are listed separately. The ratings are only as good as the
+unmapped runs are listed separately.
+
+Each run also gets its route: the trails it followed, in order, as in
+"Powderidge → Gangway → off-piste → Log Slide". A stretch counts as off-piste
+when it is 50 m or more (120 m at either end of a run, where lift stations and
+base areas are often unmapped) away from every mapped trail, or on a freeride
+route. Off-piste distance is shown per run, per day and per season, and drawn
+on the map with a magenta edge. A trail missing from the map counts as
+off-piste too.
+
+The ratings are only as good as the
 resort's OpenStreetMap trail map. Tested against the real trail map of the
 resort in the exported day above
 with the day above: all 23 runs matched, and repeat laps of the same trail got

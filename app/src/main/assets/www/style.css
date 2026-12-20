@@ -347,6 +347,9 @@ section.block > h2 {
 .map-legend .ramp { width: 160px; height: 9px; border-radius: 5px; }
 .map-legend .ramp-labels { display: flex; justify-content: space-between; width: 160px; font-size: 12px; margin-top: 2px; }
 .map-legend:has(.ramp) { display: block; }
+/* Off-piste: the run line with a magenta edge, as drawn on the map. */
+.map-legend i.off { width: 16px; height: 3.5px; border: 3px solid #c8177e; border-radius: 3px; background: #1f62e0; vertical-align: middle; }
+.map-legend .legend-off { margin-top: 5px; }
 
 .map-readout {
   position: absolute; left: 50%; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); z-index: 6;
@@ -422,6 +425,16 @@ body.map-full #tabs { display: none; }
 .runs tr.more b { color: var(--ink); font-weight: 680; }
 
 .runs tr.open td { font-style: italic; }
+
+/* The route under a run: the trails it followed, in order. */
+.runs tr.has-route td { border-bottom: 0; height: 40px; }
+.runs tr.route td { height: auto; padding: 0 8px 9px 0; text-align: left; white-space: normal; border-bottom: 1px solid var(--rule);
+  font-size: 13.5px; font-weight: 450; font-stretch: 100%; color: var(--ink-2); width: auto; }
+.runs tr.route td > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.runs tr.route.sel td { background: var(--piste-wash); border-bottom: 0; }
+.runs tr.route .sep { color: var(--rule-2, #9aa7b4); }
+.offp { color: #c8177e; font-weight: 640; white-space: nowrap; }
+.runs tr.more .offp { font-weight: 680; }
 
 /* ------------------------------------------------------------ settings */
 
