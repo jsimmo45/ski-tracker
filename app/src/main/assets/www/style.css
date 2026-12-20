@@ -362,6 +362,9 @@ body.photo-open { overflow: hidden; }
 
 .daylist .vert { grid-column: 2; grid-row: 1 / span 2; align-self: center; text-align: right; font-weight: 780; font-stretch: 70%; font-size: 30px; line-height: 1; }
 
+.daylist .levels-mini { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; font-size: 14.5px; font-weight: 640; margin-top: 3px; }
+.daylist .levels-mini .lv { display: inline-flex; align-items: center; }
+.daylist .levels-mini .lvl { margin-right: 5px; }
 .daylist .vert small { display: block; font-size: 13px; font-weight: 520; font-stretch: 100%; color: var(--ink-2); margin-top: 4px; }
 
 .empty { padding: 28px var(--pad); }

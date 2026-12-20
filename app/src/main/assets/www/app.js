@@ -198,6 +198,17 @@
     return parts.join(' → ');
   }
 
+  /** A day's runs by difficulty in one short line of trail signs and counts, for the lists of days; "" before it is rated. */
+  function levelsLine(m) {
+    var t = m && m.trails && m.trails.v === TR.VERSION ? m.trails.tally : null;
+    if (!t) return '';
+    var parts = ['green', 'blue', 'black', 'double', 'freeride'].filter(function (l) { return t[l] && t[l].runs; }).map(function (l) {
+      return '<span class="lv" title="' + esc(LEVEL_NAME[l]) + '">' + sign(l) + t[l].runs + '</span>';
+    });
+    if (t.off && t.off.runs) parts.push('<span class="offp">' + shortDist(t.off.distance) + ' off-piste</span>');
+    return parts.length ? '<span class="levels-mini">' + parts.join('') + '</span>' : '';
+  }
+
   /** One line on off-piste skiing for a day's or a season's tally; "" without trail data. */
   function offPisteLine(tally) {
     var o = tally && tally.off;
@@ -664,7 +675,8 @@
         html += '<section class="block" style="padding-bottom:0"><h2>Last day</h2></section><ul class="daylist"><li><button type="button" data-day="' + esc(lastDay.id) + '">' +
           '<span class="date">' + esc(dateShort(lt, lo)) + (lp ? ' <span class="where">' + esc(lp) + '</span>' : '') + '</span>' +
           '<span class="vert">' + vertNum(lastDay.summary.skiVertical) + '<small>' + u.vertUnit + ' vertical</small></span>' +
-          '<span class="place">' + nf0.format(lastDay.summary.runs || 0) + ' runs, top ' + speedNum(lastDay.summary.maxSpeed) + ' ' + u.speedUnit + '</span></button></li></ul>';
+          '<span class="place">' + nf0.format(lastDay.summary.runs || 0) + ' runs, top ' + speedNum(lastDay.summary.maxSpeed) + ' ' + u.speedUnit + '</span>' +
+          levelsLine(lastDay) + '</button></li></ul>';
       }
       body.innerHTML = html;
     } else {
@@ -708,7 +720,11 @@
     if (S.view !== 'record') return;
     renderAlerts(st);
     var mode = st.recording ? 'rec' : 'idle';
-    var key = mode + '|' + Settings.get('units', 'imperial') + '|' + S.days.length;
+    // Rebuilt when anything it shows changes: the mode, the units, the days,
+    // and days gaining a summary or trail ratings in the background.
+    var summarised = 0, rated = 0;
+    S.days.forEach(function (m) { if (m.summary) summarised++; if (trailsCurrent(m)) rated++; });
+    var key = mode + '|' + Settings.get('units', 'imperial') + '|' + S.days.length + '|' + summarised + '|' + rated;
     if (S.live.mode !== key) { buildRecord(mode); S.live.mode = key; S.live.confirm = false; }
     var status = $('rec-status');
     if (!st.recording) { status.textContent = ''; status.className = 'status'; return; }
@@ -781,18 +797,24 @@
    */
   var summarising = false;
   function ensureSummaries() {
+    // Trail ratings follow in the background; they can wait on the network
+    // for a long time and nothing that waits for the summaries needs them.
+    var thenTrails = function () {
+      ensureTrails().then(function () { if (S.view === 'days') renderDays(); });
+    };
     if (summarising) return Promise.resolve();
     var todo = S.days.filter(function (m) {
       return (!m.summary || m.summary.engine !== E.ENGINE_VERSION) && !isLive(m);
     });
-    if (!todo.length) return ensureTrails();
+    if (!todo.length) { thenTrails(); return Promise.resolve(); }
     summarising = true;
     var done = 0;
     var next = function () {
       if (!todo.length) {
         summarising = false; S.busy = '';
         if (S.view === 'days') renderDays();
-        return ensureTrails();
+        thenTrails();
+        return Promise.resolve();
       }
       var m = todo.shift();
       S.busy = 'Analysing ' + (++done) + ' of ' + (done + todo.length);
@@ -854,7 +876,7 @@
       html += '<li><button type="button" data-day="' + esc(m.id) + '">' +
         '<span class="date">' + esc(dateShort(t, off)) + (place ? ' <span class="where">' + esc(place) + '</span>' : '') + '</span>' +
         '<span class="vert">' + (sm && !live ? vertNum(sm.skiVertical) : '–') + '<small>' + u.vertUnit + ' vertical</small></span>' +
-        '<span class="place">' + esc(line2) + '</span></button></li>';
+        '<span class="place">' + esc(line2) + '</span>' + (live ? '' : levelsLine(m)) + '</button></li>';
     });
     body.innerHTML = html + '</ul>';
   }
