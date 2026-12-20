@@ -1708,6 +1708,7 @@
         el.setAttribute('aria-label', 'Photo at ' + clock(ph.t, offsetOf(D.meta)));
         el.innerHTML = '<img alt="" decoding="async" src="' + esc(ph.thumb) + '">';
         el.firstChild.addEventListener('load', function () { if (++self.pinsLoaded === list.length) console.info('photo pins loaded ' + list.length); });
+        el.firstChild.addEventListener('error', function () { console.warn('photo pin failed to load', ph.id); });
         // Keep the map from treating a tap on a photo as a tap on the track under it.
         ['mousedown', 'touchstart', 'pointerdown'].forEach(function (n) { el.addEventListener(n, function (e) { e.stopPropagation(); }); });
         self.markers.push(new window.maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([ph.lon, ph.lat]).addTo(m));

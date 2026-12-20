@@ -151,6 +151,7 @@ check "the simulated descent was detected as one run" has '"runs":1,' "$OUT/meta
 # trails, and the emulator may have no network, so this is only reported.
 if grep -q "trails fetched" "$OUT/logcat.txt"; then note "info: $(grep -m1 -o 'trails fetched[^(]*' "$OUT/logcat.txt")"; else note "info: no trail lookup seen"; fi
 grep -oE "(trail lookup failed|Trail query (failed|timed out))[^(]*" "$OUT/logcat.txt" | sort | uniq -c | while read -r line; do note "info: $line"; done
+grep -iE "photo" "$OUT/logcat.txt" | grep -v "photos found" | head -5 | while read -r line; do note "info: ${line:0:200}"; done
 check "the photo taken during the recording is found" has "photos found 1" "$OUT/logcat.txt"
 # Shown as a pin on the map, or (if the emulator's WebView has no WebGL for the map) in the strip under it.
 check "its thumbnail is served to the page" has_e "photo (pins|thumbs) loaded 1" "$OUT/logcat.txt"

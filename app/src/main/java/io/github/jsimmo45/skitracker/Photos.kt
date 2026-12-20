@@ -130,8 +130,10 @@ object Photos {
     private fun decode(context: Context, uri: Uri, maxPx: Int): Bitmap {
         val cr = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: throw java.io.IOException("No such photo")
+        // With inJustDecodeBounds the decoder returns null by design; only the
+        // sizes it writes into `bounds` matter, so check the stream itself.
+        val stream = cr.openInputStream(uri) ?: throw java.io.IOException("No such photo")
+        stream.use { BitmapFactory.decodeStream(it, null, bounds) }
         val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
         if (longEdge <= 0) throw java.io.IOException("Not a readable image")
         var sample = 1
