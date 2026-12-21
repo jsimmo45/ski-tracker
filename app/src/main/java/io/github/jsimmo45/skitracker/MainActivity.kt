@@ -264,9 +264,14 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /** Back on Android 12 and earlier; see [registerBack]. */
+    /**
+     * Back on Android 12 and earlier; see [registerBack]. Lint's advice to
+     * use AndroidX instead does not apply: Android 13 and later never reach
+     * this, because the callback is registered there.
+     */
     @Deprecated("Deprecated in Java")
     @Suppress("OVERRIDE_DEPRECATION")
+    @SuppressLint("GestureBackNavigation")
     override fun onBackPressed() {
         handleBack()
     }
