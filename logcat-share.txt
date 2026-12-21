@@ -1,0 +1,30 @@
+12-21 01:03:36.098  4486  4486 I SkiTracker: Recording rec-1797815015
+12-21 01:03:42.675  3173  3173 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:04:40.279  1617  1639 I MediaProvider: Open with lower FS for /storage/emulated/0/Pictures/SkiTrackerTest/.pending-1798419880-skitracker-test-1797815080233.jpg. Uid: 10192
+12-21 01:04:40.307  1617  1639 D MediaProvider: Moving /storage/emulated/0/Pictures/SkiTrackerTest/.pending-1798419880-skitracker-test-1797815080233.jpg to /storage/emulated/0/Pictures/SkiTrackerTest/skitracker-test-1797815080233.jpg
+12-21 01:04:40.358  3173  5891 I SkiTracker: Added a test photo content://media/external/images/media/1000000019
+12-21 01:05:35.511  3173  3173 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:06:08.660  6111  6111 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:06:16.637  6111  6111 W SkiTracker: Page renderer gone (crashed: true); reloading the page
+12-21 01:06:24.239  4486  4486 I SkiTracker: Stopped rec-1797815015 after 152 fixes
+12-21 01:06:25.508  6111  6111 D SkiTracker: page: trail lookup failed Trail server answered 502 (https://appassets.androidplatform.net/www/app.js:999)
+12-21 01:06:26.885  6111  6111 D SkiTracker: page: trail lookup failed Trail server sent no data (https://appassets.androidplatform.net/www/app.js:999)
+12-21 01:06:26.885  6111  6111 D SkiTracker: page: trail ratings unavailable for rec-1797815015 Trail server sent no data (https://appassets.androidplatform.net/www/app.js:1096)
+12-21 01:06:30.466  6111  6111 D SkiTracker: page: photos found 1 (https://appassets.androidplatform.net/www/app.js:1961)
+12-21 01:06:30.472  1617  1656 I MediaProvider: Open with lower FS for /storage/emulated/0/Pictures/SkiTrackerTest/skitracker-test-1797815080233.jpg. Uid: 10192
+12-21 01:06:30.475  1617  1656 I MediaProvider: Open with lower FS for /storage/emulated/0/Pictures/SkiTrackerTest/skitracker-test-1797815080233.jpg. Uid: 10192
+12-21 01:06:30.478  1617  1656 I MediaProvider: Open with lower FS for /storage/emulated/0/Pictures/SkiTrackerTest/skitracker-test-1797815080233.jpg. Uid: 10192
+12-21 01:06:30.496  6111  6111 D SkiTracker: page: photo pins loaded 1 (https://appassets.androidplatform.net/www/app.js:1743)
+12-21 01:06:30.496  6111  6111 D SkiTracker: page: photo thumbs loaded 1 (https://appassets.androidplatform.net/www/app.js:1988)
+12-21 01:06:31.076  6111  6111 D SkiTracker: page: photo pins loaded 1 (https://appassets.androidplatform.net/www/app.js:1743)
+12-21 01:06:37.597  6111  6327 W SkiTracker: friends selftest FAIL at sign in: Sign-in service answered 400: {
+12-21 01:06:37.597  6111  6327 W SkiTracker:   "error": {
+12-21 01:06:37.597  6111  6327 W SkiTracker:     "code": 400,
+12-21 01:06:37.597  6111  6327 W SkiTracker:     "message": "ADMIN_ONLY_OPERATION",
+12-21 01:06:37.597  6111  6327 W SkiTracker:     "errors": [
+12-21 01:06:37.597  6111  6327 W SkiTracker:       {
+12-21 01:06:37.597  6111  6327 W SkiTracker:         "message": "ADMIN_ONLY_OPERATION",
+12-21 01:06:37.597  6111  6327 W SkiTracker:         "domain": "global",
+12-21 01:06:37.597  6111  6327 W SkiTracker:         "reason": "invalid"
+12-21 01:06:37.597  6111  6327 W SkiTracker:       
+12-21 01:06:40.236  6111  6111 D SkiTracker: page: report shared 1080x2035 (https://appassets.androidplatform.net/www/app.js:2297)

@@ -1,0 +1,38 @@
+[smoke] device: 14 (API 34)
+[smoke] PASS: install
+[smoke] PASS: recorder is a foreground service
+[smoke] PASS: fixes are logged while the app is on screen (58 after 60 s)
+[smoke] PASS: fixes keep being logged with the screen off (58 -> 109 after 50 s)
+[smoke] PASS: recorder runs in its own process (screen 3173, recorder 4486)
+[smoke] PASS: fixes keep being logged after the screen's process is killed (112 -> 141 after 30 s)
+[smoke] PASS: the recorder process is untouched
+[smoke] PASS: the page is rebuilt after its renderer crashes
+[smoke] PASS: the app survives a renderer crash
+[smoke] PASS: the recorder survives a renderer crash
+[smoke] PASS: recorder stops when asked
+[smoke] PASS: no crash in logcat
+[smoke] PASS: page ran without script errors
+[smoke] PASS: the day was summarised by the page
+[smoke] PASS: the simulated descent was detected as one run
+[smoke] info: no trail lookup seen
+[smoke] info: 1 trail lookup failed Trail server answered 502
+[smoke] info: 1 trail lookup failed Trail server sent no data
+[smoke] info: 12-21 01:04:40.358  3173  5891 I SkiTracker: Added a test photo content://media/external/images/media/1000000019
+[smoke] info: 12-21 01:06:30.496  6111  6111 D SkiTracker: page: photo pins loaded 1 (https://appassets.androidplatform.net/www/app.js:1743)
+[smoke] info: 12-21 01:06:30.496  6111  6111 D SkiTracker: page: photo thumbs loaded 1 (https://appassets.androidplatform.net/www/app.js:1988)
+[smoke] info: 12-21 01:06:31.076  6111  6111 D SkiTracker: page: photo pins loaded 1 (https://appassets.androidplatform.net/www/app.js:1743)
+[smoke] PASS: the photo taken during the recording is found
+[smoke] PASS: its thumbnail is served to the page
+[smoke] info: weather loaded on the Record screen
+[smoke] info: friends selftest FAIL at sign in: Sign-in service answered 400: {
+[smoke] FAIL: the Friends database and its rules work
+[smoke] PASS: the report is made
+[smoke] PASS: the share sheet opens
+[smoke] PASS: a second recording on the same day adds to it (152 -> 182 fixes)
+[smoke] PASS: the same day has one log, not two
+[smoke] PASS: no crash in logcat after resuming
+[smoke] first fixes:
+#skitracker v1 t,lat,lon,alt,brg,spd,hacc,vacc,sacc,pres,msl
+1797815019.970,44.0999300,-110.6999383,1397.00,0.0,9.77,5.0,0.5,0.50,1013.25,1405.59
+1797815020.970,44.0998583,-110.6998783,1394.00,0.0,9.77,5.0,0.5,0.50,1013.25,1402.59
+1797815021.970,44.0997883,-110.6998200,1391.00,0.0,9.77,5.0,0.5,0.50,1013.25,1399.59

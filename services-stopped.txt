@@ -1,0 +1,39 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  User 0 active services:
+  * ServiceRecord{3386158 u0 io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1}
+    intent={cmp=io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1}
+    packageName=io.github.jsimmo45.skitracker
+    processName=com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:1
+    baseDir=/data/app/~~EA3mJnWJ9N5egBcPZon-hw==/com.google.android.webview-hr1QAto-fp5ryV6YeeDPcw==/WebViewGoogle.apk
+    dataDir=/data/user/0/com.google.android.webview
+    app=ProcessRecord{ea3e71f 6238:com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:1/u0a192i2}
+    isolationHostProc=ProcessRecord{ea3e71f 6238:com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:1/u0a192i2}
+    mAllowWhileInUsePermissionInFgsReason=PROC_STATE_TOP
+    allowUiJobScheduling=false
+    recentCallingPackage=io.github.jsimmo45.skitracker
+    recentCallingUid=10192
+    allowStartForeground=PROC_STATE_TOP
+    startForegroundCount=0
+    infoAllowStartForeground=[callingPackage: io.github.jsimmo45.skitracker; callingUid: 10192; uidState: TOP ; uidBFSL: [BFSL]; intent: Intent { cmp=io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1 (has extras) }; code:PROC_STATE_TOP; tempAllowListReason:<null>; targetSdkVersion:34; callerTargetSdkVersion:34; startForegroundCount:0; bindFromPackage:null: isBindService:true]
+    createTime=-13s606ms startingBgTimeout=--
+    lastActivity=-13s560ms restartTime=-13s569ms createdFromFg=true
+    Bindings:
+    * IntentBindRecord{f6360ff CREATE}:
+      intent={cmp=io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1}
+      binder=android.os.BinderProxy@9182ecc
+      requested=true received=true hasBound=true doRebind=false
+      * Client AppBindRecord{b564515 ProcessRecord{bfa6dd2 6111:io.github.jsimmo45.skitracker/u0a192}}
+        Per-process Connections:
+          ConnectionRecord{caab322 u0 CR IMP io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@dd288ed flags=0x80000041}
+          ConnectionRecord{dbc8835 u0 CR WPRI io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@d2f0a6c flags=0x80000021}
+    All Connections:
+      ConnectionRecord{dbc8835 u0 CR WPRI io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@d2f0a6c flags=0x80000021}
+      ConnectionRecord{caab322 u0 CR IMP io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@dd288ed flags=0x80000041}
+
+  Connection bindings to services:
+  * ConnectionRecord{dbc8835 u0 CR WPRI io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@d2f0a6c flags=0x80000021}
+    binding=AppBindRecord{b564515 io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:io.github.jsimmo45.skitracker}
+    conn=android.os.BinderProxy@d2f0a6c flags=0x80000021
+  * ConnectionRecord{caab322 u0 CR IMP io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:@dd288ed flags=0x80000041}
+    binding=AppBindRecord{b564515 io.github.jsimmo45.skitracker/org.chromium.content.app.SandboxedProcessService0:1:io.github.jsimmo45.skitracker}
+    conn=android.os.BinderProxy@dd288ed flags=0x80000041

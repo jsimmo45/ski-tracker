@@ -1,0 +1,8 @@
+12-21 01:03:36.098  4486  4486 I SkiTracker: Recording rec-1797815015
+12-21 01:03:42.675  3173  3173 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:04:40.279  1617  1639 I MediaProvider: Open with lower FS for /storage/emulated/0/Pictures/SkiTrackerTest/.pending-1798419880-skitracker-test-1797815080233.jpg. Uid: 10192
+12-21 01:04:40.307  1617  1639 D MediaProvider: Moving /storage/emulated/0/Pictures/SkiTrackerTest/.pending-1798419880-skitracker-test-1797815080233.jpg to /storage/emulated/0/Pictures/SkiTrackerTest/skitracker-test-1797815080233.jpg
+12-21 01:04:40.358  3173  5891 I SkiTracker: Added a test photo content://media/external/images/media/1000000019
+12-21 01:05:35.511  3173  3173 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:06:08.660  6111  6111 D SkiTracker: page: weather loaded (https://appassets.androidplatform.net/www/app.js:2435)
+12-21 01:06:16.637  6111  6111 W SkiTracker: Page renderer gone (crashed: true); reloading the page
