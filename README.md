@@ -171,7 +171,7 @@ model is an assumption about what the phone will report until then.
 node --test tests/*.test.js                       # engine and format tests
 SKI_TRACKER_SKIZ=day.skiz node --test tests/*.test.js   # also check a real export
 node tools/compare_skiz.js --skiz day.skiz        # side-by-side with Ski Tracks
-./gradlew assembleRelease -PsignWithDebugKey=true # build an installable APK (JDK 17, Android SDK 35)
+./gradlew assembleRelease -PsignWithDebugKey=true # build an installable APK (JDK 17, Android SDK 36)
 ```
 
 The interface also opens straight from disk in a desktop browser

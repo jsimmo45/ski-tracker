@@ -22,6 +22,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.content.ClipData
+import android.graphics.Color
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.FrameLayout
+import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
 import java.io.File
 import java.io.ByteArrayInputStream
@@ -56,6 +63,19 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var store: TrackStore
 
+    /**
+     * Holds the WebView. The app draws behind the status and navigation
+     * bars (Android 15 and later insist on it), so the WebView is inset
+     * from the bars by [applyInsets], and these show in the gaps: [root]'s
+     * white behind the navigation bar, under the page's tab bar, and
+     * [statusStrip], the page's background colour, behind the status bar.
+     */
+    private lateinit var root: FrameLayout
+    private lateinit var statusStrip: View
+
+    /** The insets last applied, for the log (and the emulator test) when they change. */
+    private var lastInsets = ""
+
     /** The page's pending `<input type="file">` request, if a picker is open. */
     private var fileChooser: ValueCallback<Array<Uri>>? = null
 
@@ -74,9 +94,108 @@ class MainActivity : Activity() {
 
         if (isDebuggable()) WebView.setWebContentsDebuggingEnabled(true)
 
+        drawBehindSystemBars()
+        root = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.paper)) }
+        statusStrip = View(this).apply { setBackgroundColor(getColor(R.color.snow)) }
+        root.addView(statusStrip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP))
+        root.setOnApplyWindowInsetsListener { _, insets -> applyInsets(insets) }
+        setContentView(root)
+
         webView = createWebView()
+        registerBack()
         handleDebugIntent(intent)
         handleOpenIntent(intent)
+    }
+
+    /**
+     * Lay the window out behind the status and navigation bars, with dark
+     * icons on them. Android 15 and later do this for every app that
+     * targets them; doing it on every version keeps one layout to test.
+     */
+    @Suppress("DEPRECATION")
+    private fun drawBehindSystemBars() {
+        val w = window
+        w.statusBarColor = Color.TRANSPARENT
+        w.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            w.isStatusBarContrastEnforced = false
+            w.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            w.setDecorFitsSystemWindows(false)
+            val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            w.insetsController?.setSystemBarsAppearance(light, light)
+        } else {
+            w.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+    }
+
+    /**
+     * Keep the page clear of the system bars, a display cutout and the
+     * keyboard: the WebView gets margins of those sizes, and the strip
+     * behind the status bar takes the top one. The insets are consumed
+     * here, so the page lays out as it always has.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyInsets(insets: WindowInsets): WindowInsets {
+        val left: Int; val top: Int; val right: Int; val bottom: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            left = bars.left; top = bars.top; right = bars.right; bottom = maxOf(bars.bottom, ime.bottom)
+        } else {
+            // Before Android 11 the keyboard is part of the system window insets.
+            left = insets.systemWindowInsetLeft; top = insets.systemWindowInsetTop
+            right = insets.systemWindowInsetRight; bottom = insets.systemWindowInsetBottom
+        }
+        (statusStrip.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.height != top) { it.height = top; statusStrip.layoutParams = it }
+        }
+        if (::webView.isInitialized) placeWebView(left, top, right, bottom)
+        val text = "$left,$top,$right,$bottom"
+        if (text != lastInsets) {
+            lastInsets = text
+            Log.i(TAG, "insets left,top,right,bottom = $text")
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WindowInsets.CONSUMED else insets.consumeSystemWindowInsets()
+    }
+
+    /** Set the WebView's margins; requests a layout only when they change. */
+    private fun placeWebView(left: Int, top: Int, right: Int, bottom: Int) {
+        val lp = webView.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == left && lp.topMargin == top && lp.rightMargin == right && lp.bottomMargin == bottom) return
+        lp.setMargins(left, top, right, bottom)
+        webView.layoutParams = lp
+    }
+
+    /**
+     * Back goes to the page first (close a dialog, leave the map, go up a
+     * level). If the page has nothing to go back from, the app leaves the
+     * screen; a recording in progress carries on in the service.
+     *
+     * Android 13 and later deliver Back to a registered callback (and
+     * Android 16 no longer calls [onBackPressed] for apps that target it);
+     * older versions call [onBackPressed]. Both end up in [handleBack].
+     */
+    private fun registerBack() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+        }
+    }
+
+    private fun handleBack() {
+        webView.evaluateJavascript("(window.onNativeBack && window.onNativeBack()) === true") { handled ->
+            if (handled == "true") {
+                Log.i(TAG, "back: handled by the page")
+            } else {
+                Log.i(TAG, "back: leaving the app")
+                if (RecorderState.isRecording(this)) moveTaskToBack(true) else finish()
+            }
+        }
     }
 
     /**
@@ -101,7 +220,9 @@ class MainActivity : Activity() {
     private fun createWebView(): WebView {
         val view = WebView(this)
         pageReady = false
-        setContentView(view)
+        root.addView(view, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // A rebuilt WebView (after a renderer crash) needs the current insets too.
+        root.requestApplyInsets()
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -143,19 +264,11 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    /**
-     * Back goes to the page first (close a dialog, leave the map, go up a
-     * level). If the page has nothing to go back from, the app leaves the
-     * screen; a recording in progress carries on in the service.
-     */
+    /** Back on Android 12 and earlier; see [registerBack]. */
     @Deprecated("Deprecated in Java")
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        webView.evaluateJavascript("(window.onNativeBack && window.onNativeBack()) === true") { handled ->
-            if (handled != "true") {
-                if (RecorderState.isRecording(this)) moveTaskToBack(true) else finish()
-            }
-        }
+        handleBack()
     }
 
     // ------------------------------------------------------------------ recording

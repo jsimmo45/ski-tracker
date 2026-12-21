@@ -187,6 +187,23 @@ check "the share sheet opens" has_e "ResumedActivity.*(Chooser|intentresolver)" 
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 
+# The window is drawn behind the system bars (as Android 15 and later
+# require), so the page must be inset below the status bar; and Back, which
+# arrives through a callback on Android 13 and later, goes back within the
+# page (from the day to the list of days) rather than closing the app.
+adb shell am start -n "$ACTIVITY" --es debug open-last > /dev/null
+sleep 4
+adb shell input keyevent KEYCODE_BACK
+sleep 3
+adb exec-out screencap -p > "$OUT/06-after-back.png"
+adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-back.txt" || true
+top=$(grep -o "insets left,top,right,bottom = [0-9,]*" "$OUT/logcat-back.txt" | tail -1 | sed 's/.*= //' | cut -d, -f2)
+note "info: insets $(grep -o "insets left,top,right,bottom = [0-9,]*" "$OUT/logcat-back.txt" | tail -1)"
+check "the page is kept below the status bar (top inset ${top:-none} px)" at_least "${top:-0}" 1
+check "Back from a day is handled by the page" has "back: handled by the page" "$OUT/logcat-back.txt"
+adb shell dumpsys activity activities > "$OUT/activities-back.txt"
+check "the app is still on screen after Back" has_e "ResumedActivity.*$PKG" "$OUT/activities-back.txt"
+
 # Starting again on the same day carries on with that day's log.
 n5=$(fix_count)
 adb shell am start -n "$ACTIVITY" --es debug start > /dev/null

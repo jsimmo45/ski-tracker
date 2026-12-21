@@ -14,16 +14,17 @@ val releaseKeystore: String? = System.getenv("SIGNING_KEYSTORE")?.takeIf { it.is
 
 android {
     namespace = "io.github.jsimmo45.skitracker"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "io.github.jsimmo45.skitracker"
         // Android 8.0: the first release with notification channels and the
         // vertical and speed accuracy fields the recorder writes.
         minSdk = 26
-        // 34, not 35: apps targeting 35 are drawn edge to edge, which would
-        // put the page under the system bars. Revisit together with insets.
-        targetSdk = 34
+        // Android 16, as Google Play requires of new apps and updates. The
+        // window is drawn edge to edge and Back arrives through a callback;
+        // MainActivity handles both on every Android version.
+        targetSdk = 36
         // CI passes its run number so each build installs over the last.
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_NAME") ?: "0.1-local"
@@ -96,8 +97,6 @@ android {
     lint {
         abortOnError = true
         textReport = true
-        // The target SDK is held back on purpose (see above).
-        disable += "OldTargetApi"
         // Photos.kt reads only the orientation tag, from a stream; the
         // framework ExifInterface does that correctly on every Android this
         // app supports (8.0 and up), so the AndroidX copy is not needed.
