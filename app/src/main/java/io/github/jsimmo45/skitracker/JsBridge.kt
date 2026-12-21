@@ -229,7 +229,11 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
                 event.put("ok", true).put("token", a.token).put("uid", a.uid).put("exp", a.expiresAt)
             } catch (e: Exception) {
                 Log.w(TAG, "Friends sign-in failed: ${e.message}")
-                event.put("ok", false).put("error", if (e is java.io.IOException) "Could not reach the server. Check your connection." else (e.message ?: "Could not sign in"))
+                event.put("ok", false).put("error", when (e) {
+                    is Friends.ServiceError -> e.explain()
+                    is java.io.IOException -> "Could not reach the server. Check your connection."
+                    else -> e.message ?: "Could not sign in"
+                })
             }
             activity.runOnUiThread { activity.postEvent(event) }
         }

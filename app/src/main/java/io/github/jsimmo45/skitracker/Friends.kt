@@ -244,6 +244,27 @@ object Friends {
         }
     }
 
+    /**
+     * The sign-in service answered, but with an error: unlike a lost
+     * connection, retrying will not help. [reason] is the service's own
+     * code, such as ADMIN_ONLY_OPERATION (anonymous sign-in is turned off in
+     * the Firebase project) or API_KEY_INVALID.
+     */
+    class ServiceError(val status: Int, body: String) : java.io.IOException("Sign-in service answered $status: ${body.take(200)}") {
+        val reason: String = try {
+            JSONObject(body).getJSONObject("error").optString("message", "")
+        } catch (e: Exception) {
+            ""
+        }
+
+        /** A sentence for the screen. */
+        fun explain(): String = when {
+            reason.startsWith("ADMIN_ONLY_OPERATION") -> "The Friends server has anonymous sign-in turned off (Firebase: Authentication > Sign-in method > Anonymous)."
+            reason.contains("API_KEY") || reason.contains("API key") -> "This copy of the app has the wrong key for its Friends server."
+            else -> "The Friends server refused to sign in" + (if (reason.isNotEmpty()) " ($reason)." else ".")
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     fun newCode(): String {
@@ -266,7 +287,7 @@ object Friends {
             conn.outputStream.use { it.write(body.toByteArray()) }
             val code = conn.responseCode
             val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-            if (code !in 200..299) throw java.io.IOException("Sign-in service answered $code: ${text.take(200)}")
+            if (code !in 200..299) throw ServiceError(code, text)
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
             conn.disconnect()
