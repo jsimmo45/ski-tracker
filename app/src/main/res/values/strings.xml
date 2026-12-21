@@ -5,4 +5,6 @@
     <string name="channel_recording_description">Shown while a ski day is being recorded.</string>
     <string name="notification_title">Recording your ski day</string>
     <string name="notification_text">Tap to open. Recording continues with the screen off.</string>
+    <string name="channel_friends">Friends’ messages</string>
+    <string name="channel_friends_description">Messages from your ski groups while you are recording.</string>
 </resources>

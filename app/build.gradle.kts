@@ -31,6 +31,12 @@ android {
         // an intent. They are compiled in only for the build the emulator
         // test uses (-PskiTrackerTestHooks=true), never for the APK you install.
         resValue("bool", "test_hooks", testHooks.toString())
+        // Friends: the Firebase project the app talks to, from the
+        // repository secrets FIREBASE_API_KEY and FIREBASE_DATABASE_URL (see
+        // README). Empty when they are not set: the Friends tab then says it
+        // is not set up, and nothing else changes.
+        resValue("string", "firebase_api_key", (System.getenv("FIREBASE_API_KEY") ?: "").trim())
+        resValue("string", "firebase_db_url", (System.getenv("FIREBASE_DATABASE_URL") ?: "").trim())
     }
 
     signingConfigs {

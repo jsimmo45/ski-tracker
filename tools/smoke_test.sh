@@ -156,6 +156,26 @@ check "the photo taken during the recording is found" has "photos found 1" "$OUT
 # Shown as a pin on the map, or (if the emulator's WebView has no WebGL for the map) in the strip under it.
 check "its thumbnail is served to the page" has_e "photo (pins|thumbs) loaded 1" "$OUT/logcat.txt"
 
+# Weather on the Record screen (needs the network, so information only).
+if grep -q "weather loaded" "$OUT/logcat.txt"; then note "info: weather loaded on the Record screen"
+else note "info: no weather seen ($(grep -m1 -o 'weather failed.*' "$OUT/logcat.txt" | cut -c1-120))"; fi
+
+# Friends: the database and its rules, checked end to end with two
+# throwaway sign-ins. Only when this build has a Firebase project
+# (the FIREBASE_* repository secrets); otherwise skipped.
+if [ -n "${FIREBASE_API_KEY:-}" ] && [ -n "${FIREBASE_DATABASE_URL:-}" ]; then
+  adb shell am start -n "$ACTIVITY" --es debug friends-selftest > /dev/null
+  for _ in $(seq 1 30); do
+    adb logcat -d | grep -q "friends selftest" && break
+    sleep 2
+  done
+  adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-friends.txt" || true
+  grep -o "friends selftest.*" "$OUT/logcat-friends.txt" | head -1 | while read -r line; do note "info: $line"; done
+  check "the Friends database and its rules work" has "friends selftest PASS" "$OUT/logcat-friends.txt"
+else
+  note "info: no Friends server in this build; database self-test skipped"
+fi
+
 # Sharing a day opens the phone's share sheet with the report.
 adb shell am start -n "$ACTIVITY" --es debug share-day > /dev/null
 sleep 12

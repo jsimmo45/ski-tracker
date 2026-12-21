@@ -16,6 +16,8 @@
   var E = window.SkiEngine;
   var F = window.SkiFormats;
   var TR = window.SkiTrails;
+  var W = window.SkiWeather;
+  var SF = window.SkiFriends;
 
   // ------------------------------------------------------------------ settings
 
@@ -254,7 +256,12 @@
       requestPhotos: function () { A.requestPhotoAccess(); },
       photosBetween: function (fromMs, toMs) { return JSON.parse(A.photosBetween(String(fromMs), String(toMs))); },
       photoUrl: function (id, kind) { return 'https://appassets.androidplatform.net/photo/' + encodeURIComponent(id) + '/' + kind; },
-      openPhoto: function (id) { A.openPhoto(String(id)); }
+      openPhoto: function (id) { A.openPhoto(String(id)); },
+      shareText: function (text) { A.shareText(text); },
+      lastLocation: function () { var s = A.lastLocation(); return s ? JSON.parse(s) : null; },
+      friendsInfo: function () { return JSON.parse(A.friendsInfo()); },
+      friendsSave: function (state) { A.friendsSave(JSON.stringify(state)); },
+      friendsToken: function (id) { A.friendsToken(id); }
     };
   }
 
@@ -350,7 +357,22 @@
         var ph = (window.__seedPhotos || []).filter(function (p) { return String(p.id) === String(id); })[0];
         return ph ? ph.url : '';
       },
-      openPhoto: function () { toast('Photos open in the gallery from the Android app.'); }
+      openPhoto: function () { toast('Photos open in the gallery from the Android app.'); },
+      shareText: function (text) { window.__lastShareText = text; toast('Shared'); },
+      // Location and friends: window.__here ({lat, lon, alt}) and window.__fakeFirebase stand in for the phone.
+      lastLocation: function () { return window.__here || null; },
+      friendsInfo: function () {
+        var st = window.__friendsState || (window.__friendsState = { name: '', groups: [] });
+        return { configured: !!window.__fakeFirebase, dbUrl: window.__fakeFirebase ? window.__fakeFirebase.url : '', name: st.name, groups: JSON.parse(JSON.stringify(st.groups)) };
+      },
+      friendsSave: function (state) { window.__friendsState = JSON.parse(JSON.stringify(state)); },
+      friendsToken: function (id) {
+        var fb = window.__fakeFirebase;
+        setTimeout(function () {
+          window.onNativeEvent(fb ? { type: 'friends-token', id: id, ok: true, token: fb.token, uid: fb.uid, exp: Date.now() + 3600000 }
+            : { type: 'friends-token', id: id, ok: false, error: 'not configured' });
+        }, 10);
+      }
     };
   }
 
@@ -456,8 +478,9 @@
 
   function show(view) {
     if (S.view === 'day' && view !== 'day') { stopReplay(); destroyMap(); }
+    if (S.view === 'friends' && view !== 'friends') destroyFriendsMap();
     S.view = view;
-    ['record', 'days', 'day', 'settings'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
+    ['record', 'days', 'day', 'friends', 'settings'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
     var tab = view === 'day' ? 'days' : view;
     Array.prototype.forEach.call(document.querySelectorAll('#tabs button'), function (b) {
       if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -466,6 +489,7 @@
     if (view === 'record') tick();
     if (view === 'days') renderDays();
     if (view === 'settings') renderSettings();
+    if (view === 'friends') renderFriends();
   }
 
   // ------------------------------------------------------------------ profile chart
@@ -662,7 +686,9 @@
       S.days.forEach(function (m) { if (m.summary && !lastDay) lastDay = m; });
       if (!T.days && lastDay) { year = seasonOf(startSeconds(lastDay), offsetOf(lastDay)); T = seasonTotals(year); }
       var html = '<div class="idle"><p>Recording carries on with the screen off and the phone in your pocket.</p>' +
-        '<button type="button" class="btn primary big" id="btn-start">Start recording</button></div>';
+        '<button type="button" class="btn primary big" id="btn-start">Start recording</button></div>' +
+        '<section class="block" id="rec-friends" hidden></section>' +
+        '<section class="block weather" id="weather-card"></section>';
       if (T.days) {
         html += '<section class="block"><h2>' + esc(seasonLabel(year)) + '</h2>' + factsHtml([
           ['Days', String(T.days)], ['Runs', nf0.format(T.runs)],
@@ -693,6 +719,8 @@
         '</dl></section>' +
         '<div class="now"><span><b id="r-spd">–</b>' + u.speedUnit + ' now</span><span><b id="r-alt">–</b>' + u.vertUnit + ' altitude</span><span id="r-gps"></span></div>' +
         '<div class="profile mini"><canvas id="rec-chart" aria-label="Altitude so far today"></canvas></div>' +
+        '<section class="block" id="rec-friends" hidden></section>' +
+        '<section class="block weather" id="weather-card"></section>' +
         '<div class="stop-bar" id="stop-bar"><button type="button" class="btn stop big" id="btn-stop">Stop and save</button></div>' +
         '<div class="confirm" id="stop-confirm" hidden><p>Stop recording and save this day?</p><div class="btn-row">' +
           '<button type="button" class="btn" id="btn-keep">Keep recording</button>' +
@@ -717,15 +745,18 @@
       if (m) { delete m.summary; delete m.trails; }
       ensureSummaries().then(function () { S.live.mode = ''; if (S.view === 'days') renderDays(); });
     }
+    S.ticks = (S.ticks || 0) + 1;
+    if (S.view === 'friends' && S.ticks % 5 === 0) renderFriendPeople();
     if (S.view !== 'record') return;
     renderAlerts(st);
+    if (S.ticks % 5 === 1) { updateWeather(); renderRecordFriends(); }
     var mode = st.recording ? 'rec' : 'idle';
     // Rebuilt when anything it shows changes: the mode, the units, the days,
     // and days gaining a summary or trail ratings in the background.
     var summarised = 0, rated = 0;
     S.days.forEach(function (m) { if (m.summary) summarised++; if (trailsCurrent(m)) rated++; });
     var key = mode + '|' + Settings.get('units', 'imperial') + '|' + S.days.length + '|' + summarised + '|' + rated;
-    if (S.live.mode !== key) { buildRecord(mode); S.live.mode = key; S.live.confirm = false; }
+    if (S.live.mode !== key) { buildRecord(mode); S.live.mode = key; S.live.confirm = false; renderWeather(); updateWeather(); renderRecordFriends(); }
     var status = $('rec-status');
     if (!st.recording) { status.textContent = ''; status.className = 'status'; return; }
 
@@ -938,10 +969,12 @@
   }
 
   /** Fetch with a time limit. */
-  function fetchWithin(url, ms) {
+  function fetchWithin(url, ms, opts) {
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
-    return fetch(url, ctl ? { signal: ctl.signal } : {}).finally(function () { clearTimeout(timer); });
+    var o = Object.assign({}, opts || {});
+    if (ctl) o.signal = ctl.signal;
+    return fetch(url, o).finally(function () { clearTimeout(timer); });
   }
 
   /**
@@ -2364,6 +2397,596 @@
     $('settings-body').innerHTML = html;
   }
 
+  // ------------------------------------------------------------------ weather
+
+  /**
+   * Current conditions on the Record screen, from Open-Meteo, for where the
+   * phone is and at its altitude. Fetched when the screen is open and the
+   * last reading is more than 15 minutes old or from somewhere else (3 km
+   * away or 300 m higher or lower); the last reading is kept between visits.
+   */
+  var WX_MAX_AGE = 15 * 60 * 1000, WX_RETRY = 5 * 60 * 1000;
+  var wxBusy = false, wxFailedAt = 0;
+
+  /** Where the phone is: the recorder's last fix, or the phone's last known location. */
+  function hereNow() {
+    var st = S.native;
+    if (st && st.recording && st.last && ok(st.last.lat)) return { lat: st.last.lat, lon: st.last.lon, alt: ok(st.last.alt) ? st.last.alt : null, t: st.last.t * 1000 };
+    try {
+      var l = Bridge.lastLocation();
+      if (l && ok(l.lat)) return l;
+    } catch (e) { console.warn('lastLocation failed', e); }
+    return null;
+  }
+
+  function updateWeather() {
+    var box = $('weather-card');
+    if (!box) return;
+    var stored = Settings.get('weather.last', null), here = hereNow(), now = Date.now();
+    if (here && !wxBusy && now - wxFailedAt > WX_RETRY && !W.fresh(stored, here.lat, here.lon, here.alt, now, WX_MAX_AGE)) {
+      wxBusy = true;
+      fetchWithin(W.url(here.lat, here.lon, here.alt), 20000).then(function (r) {
+        if (!r.ok) throw new Error('Weather service answered ' + r.status);
+        return r.json();
+      }).then(function (json) {
+        var reading = W.parse(json);
+        if (!reading) throw new Error('No current weather in the answer');
+        Settings.set('weather.last', { at: Date.now(), lat: here.lat, lon: here.lon, alt: here.alt, reading: reading });
+        console.info('weather loaded');
+        renderWeather();
+      }).catch(function (e) {
+        wxFailedAt = Date.now();
+        console.warn('weather failed', e && e.message);
+        renderWeather();
+      }).then(function () { wxBusy = false; });
+    }
+    if (box.dataset.shown !== String((stored && stored.at) || 0) + (here ? 'h' : '')) renderWeather();
+  }
+
+  /** Simple weather symbols drawn in SVG; the night versions swap the sun for a moon. */
+  function weatherIcon(icon, isDay) {
+    var sun = '<circle cx="24" cy="22" r="8" fill="#f2b705"/>' + [0, 45, 90, 135, 180, 225, 270, 315].map(function (a) {
+      var r = a * Math.PI / 180;
+      return '<line x1="' + (24 + 11 * Math.cos(r)).toFixed(1) + '" y1="' + (22 + 11 * Math.sin(r)).toFixed(1) + '" x2="' + (24 + 15 * Math.cos(r)).toFixed(1) + '" y2="' + (22 + 15 * Math.sin(r)).toFixed(1) + '" stroke="#f2b705" stroke-width="2.4" stroke-linecap="round"/>';
+    }).join('');
+    var moon = '<path d="M28 9a12 12 0 1 0 9 19 10 10 0 1 1-9-19z" fill="#9db4cf"/>';
+    var cloud = function (x, y, fill) {
+      return '<path transform="translate(' + x + ' ' + y + ')" d="M10 30h24a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 10 30z" fill="' + (fill || '#c6d3e1') + '" stroke="#8a9bb0" stroke-width="1.5"/>';
+    };
+    var drops = function (c) { return [14, 22, 30].map(function (x) { return '<line x1="' + x + '" y1="38" x2="' + (x - 3) + '" y2="45" stroke="' + c + '" stroke-width="2.4" stroke-linecap="round"/>'; }).join(''); };
+    var flakes = [14, 24, 34].map(function (x) { return '<circle cx="' + x + '" cy="42" r="2.6" fill="#7aa2d6"/>'; }).join('');
+    var body = {
+      clear: isDay ? sun : moon,
+      partly: (isDay ? '<g transform="translate(-6 -6)">' + sun + '</g>' : '<g transform="translate(-6 -4)">' + moon + '</g>') + cloud(4, 6),
+      cloud: cloud(0, 2, '#b4c3d4') + cloud(6, 8),
+      fog: [18, 25, 32, 39].map(function (y, i) { return '<line x1="' + (8 + i % 2 * 4) + '" y1="' + y + '" x2="' + (40 - i % 2 * 4) + '" y2="' + y + '" stroke="#9aa9bb" stroke-width="3" stroke-linecap="round"/>'; }).join(''),
+      rain: cloud(2, -4) + drops('#3d7fd9'),
+      sleet: cloud(2, -4) + drops('#3d7fd9').replace(/<line x1="30"[^>]*\/>/, '') + '<circle cx="33" cy="42" r="2.6" fill="#7aa2d6"/>',
+      snow: cloud(2, -4) + flakes,
+      storm: cloud(2, -4) + '<path d="M24 34l-5 8h5l-3 7 9-10h-5l3-5z" fill="#f2b705"/>'
+    }[icon] || cloud(2, 2);
+    return '<svg class="wx-icon" viewBox="0 0 48 50" aria-hidden="true">' + body + '</svg>';
+  }
+
+  function renderWeather() {
+    var box = $('weather-card');
+    if (!box) return;
+    var stored = Settings.get('weather.last', null), here = hereNow(), u = units(), metric = Settings.get('units', 'imperial') === 'metric';
+    box.dataset.shown = String((stored && stored.at) || 0) + (here ? 'h' : '');
+    if (!stored || !stored.reading) {
+      box.innerHTML = '<h2>Weather</h2><p class="note">' + (here ? (wxBusy ? 'Getting the weather…' : 'The weather service did not answer. It will try again in a few minutes.')
+        : 'Weather shows here once the phone has a location fix.') + '</p>';
+      return;
+    }
+    var r = stored.reading;
+    var deg = function (c) { return ok(c) ? nf0.format(metric ? c : c * 9 / 5 + 32) + '°' : '–'; };
+    var snow = function (cm) { return ok(cm) ? (metric ? nf1.format(cm) + ' cm' : nf1.format(cm / 2.54) + ' in') : '–'; };
+    var vis = ok(r.visibility) ? (r.visibility >= 10000 ? (metric ? '10+ km' : '6+ mi') : metric ? nf1.format(r.visibility / 1000) + ' km' : nf1.format(r.visibility / 1609.344) + ' mi') : '–';
+    var off = -new Date().getTimezoneOffset();
+    var stale = Date.now() - stored.at > 2 * 3600 * 1000;
+    box.innerHTML = '<h2>Weather</h2>' +
+      '<div class="wx">' + weatherIcon(r.icon, r.isDay) +
+        '<div class="wx-now"><span class="wx-temp">' + deg(r.temp) + '</span><span class="wx-unit">' + (metric ? 'C' : 'F') + '</span></div>' +
+        '<div class="wx-desc"><b>' + esc(r.text) + '</b><span>Feels like ' + deg(r.feels) + '</span></div></div>' +
+      factsHtml([
+        ['Wind', ok(r.wind) ? W.compass(r.dir) + ' ' + nf0.format(r.wind * u.speed) : '–', u.speedUnit],
+        ['Gusts', ok(r.gust) ? nf0.format(r.gust * u.speed) : '–', u.speedUnit],
+        ['Today', deg(r.hi) + ' / ' + deg(r.lo)], ['Snow today', snow(r.snowToday)],
+        ['Visibility', vis]
+      ]) +
+      '<p class="note wx-note">' + (ok(stored.alt) ? 'At ' + vertNum(stored.alt) + ' ' + u.vertUnit + ', w' : 'W') + 'here you are. Updated ' + esc(clock(stored.at / 1000, off)) +
+        (stale ? ' (old: no connection since)' : '') + '. Weather data by <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a>.</p>';
+  }
+
+  // ------------------------------------------------------------------ friends
+
+  /**
+   * Friends: groups who share where they are on the mountain and send each
+   * other messages, through the app's Firebase Realtime Database.
+   *
+   * The phone signs in anonymously (no account) and keeps the list of its
+   * groups and the user's name (Bridge.friendsInfo). While the app is open
+   * the page streams each group's members, positions and messages straight
+   * from the database. While recording, the recorder sends this phone's
+   * position to the groups where the user turned sharing on, and turns new
+   * messages into notifications, even with the screen off.
+   *
+   * Consent works both ways: joining needs the code from a member, and each
+   * person's position is shared only if they turn sharing on for that group.
+   */
+  var FR = {
+    info: null, active: null, data: {}, streams: {}, token: null, uid: null, exp: 0,
+    waiting: {}, seq: 0, map: null, markers: {}, myMarker: null, fitted: false, busy: '', error: ''
+  };
+  window.DEBUG_FRIENDS = FR;
+
+  function frInfo() {
+    try { FR.info = Bridge.friendsInfo(); } catch (e) { FR.info = { configured: false }; }
+    if (!FR.info.groups) FR.info.groups = [];
+    if (FR.active && !FR.info.groups.some(function (g) { return g.id === FR.active; })) FR.active = null;
+    if (!FR.active && FR.info.groups.length) FR.active = Settings.get('friends.active', FR.info.groups[0].id);
+    if (FR.active && !FR.info.groups.some(function (g) { return g.id === FR.active; })) FR.active = FR.info.groups[0].id;
+    return FR.info;
+  }
+
+  function frSave() {
+    Bridge.friendsSave({ name: FR.info.name || '', groups: FR.info.groups });
+    Settings.set('friends.active', FR.active);
+  }
+
+  /** A fresh sign-in token from the phone (which signs in the first time it is asked). */
+  function frAuth() {
+    if (FR.token && FR.exp - Date.now() > 120000) return Promise.resolve(FR.token);
+    return new Promise(function (resolve, reject) {
+      var id = 'f' + (++FR.seq);
+      FR.waiting[id] = { resolve: resolve, reject: reject };
+      Bridge.friendsToken(id);
+      setTimeout(function () { if (FR.waiting[id]) { delete FR.waiting[id]; reject(new Error('No answer from the sign-in service')); } }, 30000);
+    });
+  }
+
+  /** The phone's answer to frAuth(). */
+  function frTokenEvent(ev) {
+    var w = FR.waiting[ev.id];
+    if (!w) return;
+    delete FR.waiting[ev.id];
+    if (!ev.ok) { w.reject(new Error(ev.error || 'Could not sign in')); return; }
+    FR.token = ev.token; FR.uid = ev.uid; FR.exp = ev.exp;
+    w.resolve(ev.token);
+  }
+
+  /**
+   * One request to the database's REST interface. A refused token is
+   * renewed once. Rejects with an Error whose status is the HTTP status.
+   */
+  function frRest(method, path, body, query) {
+    var attempt = function (retry) {
+      return frAuth().then(function (token) {
+        return fetchWithin(FR.info.dbUrl + path + '.json?auth=' + encodeURIComponent(token) + (query || ''), 20000, {
+          method: method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body)
+        });
+      }).then(function (r) {
+        if (r.status === 401 && retry) { FR.token = null; return attempt(false); }
+        return r.text().then(function (text) {
+          if (!r.ok) { var e = new Error('Database answered ' + r.status + ' ' + text.slice(0, 120)); e.status = r.status; throw e; }
+          return text ? JSON.parse(text) : null;
+        });
+      });
+    };
+    return attempt(true);
+  }
+
+  var SERVER_TIME = { '.sv': 'timestamp' };
+
+  /** Open the live streams for the active group: members, positions and the last 50 messages. */
+  function frConnect() {
+    var gid = FR.active;
+    if (!gid || !FR.info.configured || document.hidden) return;
+    if (FR.streams.gid === gid) return;
+    frDisconnect();
+    FR.streams.gid = gid;
+    FR.data[gid] = FR.data[gid] || { members: null, pos: null, msgs: null };
+    ['members', 'pos', 'msgs'].forEach(function (part) {
+      var query = part === 'msgs' ? '&orderBy=%22t%22&limitToLast=50' : '';
+      frStream(gid, part, query);
+    });
+  }
+
+  function frStream(gid, part, query) {
+    frAuth().then(function (token) {
+      if (FR.streams.gid !== gid) return;
+      var es = new window.EventSource(FR.info.dbUrl + '/groups/' + gid + '/' + part + '.json?auth=' + encodeURIComponent(token) + query);
+      FR.streams[part] = es;
+      var handle = function (kind) {
+        return function (e) {
+          var msg;
+          try { msg = JSON.parse(e.data); } catch (x) { return; }
+          if (!msg) return;
+          var d = FR.data[gid];
+          d[part] = SF.applyEvent(d[part], kind, msg.path, msg.data);
+          if (part === 'msgs') frNoteMessages(gid);
+          frChanged(part);
+        };
+      };
+      es.addEventListener('put', handle('put'));
+      es.addEventListener('patch', handle('patch'));
+      // The token ran out: start again with a new one.
+      es.addEventListener('auth_revoked', function () { es.close(); FR.token = null; if (FR.streams.gid === gid) frStream(gid, part, query); });
+      // Access was refused: this phone is not (or no longer) in the group.
+      es.addEventListener('cancel', function () {
+        es.close();
+        console.warn('friends stream refused', part);
+        FR.error = 'This phone is not a member of that group any more.';
+        frChanged('error');
+      });
+    }).catch(function (e) {
+      console.warn('friends stream failed', e && e.message);
+      FR.error = 'Could not reach the friends service. Check the connection.';
+      frChanged('error');
+      setTimeout(function () { if (FR.streams.gid === gid && !FR.streams[part]) frStream(gid, part, query); }, 30000);
+    });
+  }
+
+  function frDisconnect() {
+    ['members', 'pos', 'msgs'].forEach(function (p) { if (FR.streams[p]) FR.streams[p].close(); });
+    FR.streams = {};
+  }
+
+  /** Count messages from others that arrived after the group was last looked at, and announce new ones. */
+  function frNoteMessages(gid) {
+    var list = SF.messageList(FR.data[gid].msgs), seen = Settings.get('friends.seen.' + gid, 0);
+    var looking = S.view === 'friends' && !document.hidden;
+    var fresh = list.filter(function (m) { return m.from !== FR.uid && m.t > seen; });
+    if (looking && fresh.length) { Settings.set('friends.seen.' + gid, list[list.length - 1].t); fresh = []; }
+    if (!looking && fresh.length && FR.lastAnnounced !== fresh[fresh.length - 1].id && FR.started) {
+      var m = fresh[fresh.length - 1];
+      toast(m.name + ': ' + m.text);
+    }
+    if (fresh.length) FR.lastAnnounced = fresh[fresh.length - 1].id;
+    FR.started = true;
+    var badge = $('friends-badge');
+    if (badge) { badge.hidden = !fresh.length; badge.textContent = fresh.length ? String(fresh.length) : ''; }
+  }
+
+  /** Something in the streams changed: redraw what shows it. */
+  var frRedrawTimer = 0;
+  function frChanged(part) {
+    clearTimeout(frRedrawTimer);
+    frRedrawTimer = setTimeout(function () {
+      if (S.view === 'friends') {
+        if (part === 'msgs') renderFriendMessages();
+        else if (part === 'pos') renderFriendPeople();
+        else renderFriends(true);
+      }
+      if (S.view === 'record') renderRecordFriends();
+    }, 60);
+  }
+
+  /** Positions of the active group's members, with distance and direction from here. */
+  function frPeople() {
+    var gid = FR.active, d = FR.data[gid] || {}, here = hereNow(), now = Date.now(), out = [];
+    Object.keys(d.members || {}).forEach(function (uid) {
+      var mem = d.members[uid] || {}, p = d.pos && d.pos[uid];
+      var e = { uid: uid, name: mem.name || 'Someone', me: uid === FR.uid, colour: SF.colourFor(uid), pos: null };
+      if (p && ok(p.lat) && ok(p.lon) && ok(p.t)) {
+        e.pos = p; e.age = now - p.t; e.live = e.age < 10 * 60 * 1000;
+        if (here && !e.me) {
+          e.dist = SF.distance(here.lat, here.lon, p.lat, p.lon);
+          e.dir = SF.compass(SF.bearing(here.lat, here.lon, p.lat, p.lon));
+          if (ok(p.alt) && ok(here.alt)) e.dz = p.alt - here.alt;
+        }
+      }
+      out.push(e);
+    });
+    return out.sort(function (a, b) { return (a.me ? -1 : 0) - (b.me ? -1 : 0) || (a.dist || Infinity) - (b.dist || Infinity) || a.name.localeCompare(b.name); });
+  }
+
+  /** "0.4 mi NE, 120 ft below, 2 min ago" for a member. */
+  function frWhere(e) {
+    var u = units();
+    if (e.me) {
+      var g = (FR.info.groups || []).filter(function (x) { return x.id === FR.active; })[0];
+      return g && g.share ? (S.native && S.native.recording ? 'Sharing your location' : 'Sharing turns on when you record') : 'Not sharing your location';
+    }
+    if (!e.pos) return 'Not sharing location';
+    var parts = [];
+    if (ok(e.dist)) parts.push(shortDist(e.dist) + ' ' + e.dir);
+    if (ok(e.dz) && Math.abs(e.dz) * u.vert >= 50) parts.push(vertNum(Math.abs(e.dz)) + ' ' + u.vertUnit + (e.dz > 0 ? ' above' : ' below'));
+    parts.push(e.live ? SF.ago(e.pos.t, Date.now()) : 'last seen ' + SF.ago(e.pos.t, Date.now()));
+    return parts.join(', ');
+  }
+
+  /** The Friends tab. */
+  function renderFriends(keepMap) {
+    var box = $('friends-body');
+    if (!box) return;
+    var info = frInfo();
+    if (!info.configured) {
+      destroyFriendsMap();
+      box.innerHTML = '<section class="block"><p class="note">Friends needs the app\'s Firebase database, which this build does not have. ' +
+        'The setup steps are in the README.</p></section>';
+      return;
+    }
+    if (!info.name) {
+      destroyFriendsMap();
+      box.innerHTML = '<section class="block"><h2>Find each other on the mountain</h2>' +
+        '<p class="note">Share where you are with friends while you ski, and send each other messages. Start with the name your friends will see.</p>' +
+        '<form class="inline-form" id="fr-name-form"><label for="fr-name">Your name</label><div class="row"><input id="fr-name" maxlength="30" autocomplete="nickname" enterkeyhint="done" required>' +
+        '<button class="btn primary" type="submit">Save</button></div></form></section>';
+      return;
+    }
+    var g = info.groups.filter(function (x) { return x.id === FR.active; })[0];
+    if (!g || FR.choosing) {
+      destroyFriendsMap();
+      box.innerHTML = (g ? '<section class="block"><button type="button" class="btn quiet back" data-fr="back">' + esc(g.name) + '</button></section>' : '') +
+        '<section class="block"><h2>Find each other on the mountain</h2>' +
+        '<p class="note">Start a group and send its code to your friends, or join a friend\'s group with the code they sent you. ' +
+        'Everyone in a group can see the others who turn on location sharing, and send messages to the group.</p>' +
+        '<div class="btn-row" style="margin-top:14px"><button type="button" class="btn primary" data-fr="create">Start a group</button>' +
+        '<button type="button" class="btn" data-fr="join">Join with a code</button></div>' + frStatus() + '</section>' + frMeHtml();
+      return;
+    }
+    frConnect();
+    var people = frPeople(), u = units();
+    var picker = info.groups.length > 1 ? '<select id="fr-group" aria-label="Group">' + info.groups.map(function (x) {
+      return '<option value="' + esc(x.id) + '"' + (x.id === g.id ? ' selected' : '') + '>' + esc(x.name) + '</option>';
+    }).join('') + '<option value="+new">Start or join another group…</option></select>' : '';
+    var html = '<section class="block fr-head"><div class="fr-title">' + (picker || '<h2>' + esc(g.name) + '</h2>') +
+        '<p class="note">' + people.length + (people.length === 1 ? ' member' : ' members') + ' · code ' + esc(SF.showCode(g.id)) + '</p></div>' +
+        '<button type="button" class="btn share" data-fr="invite">' + SHARE_ICON + 'Invite</button></section>' +
+      '<section class="block fr-share"><button type="button" class="switch" role="switch" aria-checked="' + !!g.share + '" data-fr="share">' +
+        '<span class="track"><span class="knob"></span></span><span class="label">Share my location with this group</span></button>' +
+        '<p class="note">' + (g.share ? 'Your position goes to this group every 15 seconds while you are recording, and is removed when you stop.'
+          : 'Off: nobody in the group can see where you are. You can still see friends who share theirs.') + '</p></section>' +
+      '<div class="fr-mapwrap"><div id="fr-map"></div><button type="button" class="btn fr-center" data-fr="center">Show everyone</button></div>' +
+      '<section class="block"><ul class="fr-people" id="fr-people">' + peopleHtml(people) + '</ul></section>' +
+      '<section class="block"><h2>Messages</h2><div id="fr-msgs" class="fr-msgs"></div>' +
+        '<div class="pings">' + SF.PINGS.map(function (p) { return '<button type="button" class="chip" data-ping="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>' +
+        '<form class="fr-compose" id="fr-compose"><input id="fr-text" maxlength="300" placeholder="Message the group" autocomplete="off" enterkeyhint="send">' +
+        '<button class="btn primary" type="submit">Send</button></form>' + frStatus() + '</section>' +
+      '<section class="block"><div class="btn-row"><button type="button" class="btn" data-fr="create">New group</button>' +
+        '<button type="button" class="btn" data-fr="join">Join group</button>' +
+        '<button type="button" class="btn danger" data-fr="leave">Leave this group</button></div></section>' + frMeHtml();
+    var keepScroll = window.scrollY;
+    if (keepMap && FR.map && $('fr-map')) {
+      // Update in place so the map is not rebuilt for every position.
+      var fresh = document.createElement('div');
+      fresh.innerHTML = html;
+      var oldWrap = box.querySelector('.fr-mapwrap');
+      fresh.querySelector('.fr-mapwrap').replaceWith(oldWrap);
+      var typed = $('fr-text') ? $('fr-text').value : '', focused = document.activeElement && document.activeElement.id;
+      box.replaceChildren.apply(box, Array.prototype.slice.call(fresh.childNodes));
+      if ($('fr-text')) $('fr-text').value = typed;
+      if (focused && $(focused)) $(focused).focus();
+      window.scrollTo(0, keepScroll);
+    } else {
+      destroyFriendsMap();
+      box.innerHTML = html;
+      buildFriendsMap();
+    }
+    renderFriendMessages();
+    updateFriendsMap();
+  }
+
+  function peopleHtml(people) {
+    return people.map(function (e) {
+      return '<li' + (e.pos && !e.live ? ' class="stale"' : '') + '><span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span>' +
+        '<span class="who"><b>' + esc(e.name) + (e.me ? ' (you)' : '') + '</b><span>' + esc(frWhere(e)) + '</span></span></li>';
+    }).join('');
+  }
+
+  /** Refresh just the list of members and the map (positions move often; the rest rarely changes). */
+  function renderFriendPeople() {
+    var ul = $('fr-people');
+    if (!ul) return;
+    ul.innerHTML = peopleHtml(frPeople());
+    updateFriendsMap();
+  }
+
+  function frStatus() {
+    return FR.busy ? '<p class="note fr-status">' + esc(FR.busy) + '</p>' : FR.error ? '<p class="note fr-status bad">' + esc(FR.error) + '</p>' : '';
+  }
+
+  function frMeHtml() {
+    return '<section class="block"><p class="note">You appear to friends as <b>' + esc(FR.info.name) + '</b>. ' +
+      '<button type="button" class="link" data-fr="rename">Change</button></p></section>';
+  }
+
+  function renderFriendMessages() {
+    var box = $('fr-msgs'), gid = FR.active;
+    if (!box || !gid) return;
+    var d = FR.data[gid] || {}, list = SF.messageList(d.msgs), off = -new Date().getTimezoneOffset();
+    if (!list.length) { box.innerHTML = '<p class="note">' + (d.msgs === null && FR.streams.msgs ? 'Loading…' : 'No messages yet. Tap one of the quick messages to send it.') + '</p>'; return; }
+    box.innerHTML = list.map(function (m) {
+      var mine = m.from === FR.uid;
+      return '<div class="msg' + (mine ? ' mine' : '') + '"><span class="from" style="color:' + SF.colourFor(m.from) + '">' + esc(mine ? 'You' : m.name || 'Someone') + '</span>' +
+        '<span class="text">' + esc(m.text) + '</span><span class="time">' + esc(clock(m.t / 1000, off)) + '</span></div>';
+    }).join('');
+    box.scrollTop = box.scrollHeight;
+    frNoteMessages(gid);
+  }
+
+  /** A short list of friends' whereabouts on the Record screen, while any are sharing. */
+  function renderRecordFriends() {
+    var box = $('rec-friends');
+    if (!box) return;
+    if (!FR.info || !FR.info.configured || !FR.active) { box.hidden = true; return; }
+    var others = frPeople().filter(function (e) { return !e.me && e.pos && e.live; });
+    if (!others.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = '<h2>Friends nearby</h2><ul class="fr-people compact">' + others.slice(0, 4).map(function (e) {
+      return '<li><span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span><span class="who"><b>' + esc(e.name) + '</b><span>' + esc(frWhere(e)) + '</span></span></li>';
+    }).join('') + '</ul><button type="button" class="btn" data-tab="friends">Open Friends</button>';
+  }
+
+  // The friends map: members' markers and this phone, on the same backgrounds as a day's map.
+  function buildFriendsMap() {
+    var el = $('fr-map');
+    if (!el || !window.maplibregl) return;
+    var here = hereNow(), base = Settings.get('map.base', null);
+    if (!BASES[base]) base = here && inUS(here.lat, here.lon) ? 'satellite' : 'topo';
+    var sources = {}, layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#e9eef2' } }];
+    sources.base = { type: 'raster', tiles: BASES[base].tiles, tileSize: 256, maxzoom: BASES[base].maxzoom, attribution: BASES[base].attribution };
+    layers.push({ id: 'base', type: 'raster', source: 'base' });
+    try {
+      FR.map = new window.maplibregl.Map({
+        container: el, style: { version: 8, sources: sources, layers: layers },
+        center: here ? [here.lon, here.lat] : [-98, 39], zoom: here ? 14 : 3,
+        attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, fadeDuration: 0
+      });
+    } catch (e) { console.warn('friends map unavailable', e); el.parentNode.hidden = true; FR.map = null; return; }
+    FR.markers = {}; FR.myMarker = null; FR.fitted = false;
+    FR.map.on('load', updateFriendsMap);
+  }
+
+  function destroyFriendsMap() {
+    if (FR.map) { try { FR.map.remove(); } catch (e) { /* gone */ } }
+    FR.map = null; FR.markers = {}; FR.myMarker = null; FR.fitted = false;
+  }
+
+  function updateFriendsMap(fit) {
+    var m = FR.map;
+    if (!m || !window.maplibregl) return;
+    var people = frPeople(), seen = {}, pts = [], here = hereNow();
+    people.forEach(function (e) {
+      if (e.me || !e.pos) return;
+      seen[e.uid] = true;
+      pts.push([e.pos.lon, e.pos.lat]);
+      var mk = FR.markers[e.uid];
+      if (!mk) {
+        var el = document.createElement('div');
+        el.className = 'fr-pin';
+        mk = FR.markers[e.uid] = new window.maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([e.pos.lon, e.pos.lat]).addTo(m);
+      }
+      mk.getElement().innerHTML = '<span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span><span class="tag">' + esc(e.name) + (e.live ? '' : ' · ' + esc(SF.ago(e.pos.t, Date.now()))) + '</span>';
+      mk.getElement().classList.toggle('stale', !e.live);
+      mk.setLngLat([e.pos.lon, e.pos.lat]);
+    });
+    Object.keys(FR.markers).forEach(function (uid) { if (!seen[uid]) { FR.markers[uid].remove(); delete FR.markers[uid]; } });
+    if (here) {
+      pts.push([here.lon, here.lat]);
+      if (!FR.myMarker) {
+        var me = document.createElement('div');
+        me.className = 'fr-me';
+        me.setAttribute('aria-label', 'You');
+        FR.myMarker = new window.maplibregl.Marker({ element: me }).setLngLat([here.lon, here.lat]).addTo(m);
+      } else FR.myMarker.setLngLat([here.lon, here.lat]);
+    }
+    if ((fit || !FR.fitted) && pts.length) {
+      FR.fitted = true;
+      if (pts.length === 1) m.jumpTo({ center: pts[0], zoom: 14.5 });
+      else {
+        var w = 180, s = 90, e2 = -180, n = -90;
+        pts.forEach(function (p) { w = Math.min(w, p[0]); e2 = Math.max(e2, p[0]); s = Math.min(s, p[1]); n = Math.max(n, p[1]); });
+        m.fitBounds([[w, s], [e2, n]], { padding: 50, maxZoom: 16, duration: fit ? 600 : 0 });
+      }
+    }
+  }
+
+  /** Buttons on the Friends tab. */
+  function friendsAction(act) {
+    if (act === 'back') { FR.choosing = false; return renderFriends(); }
+    if (act === 'create') {
+      FR.choosing = false;
+      return ask({ title: 'Start a group', body: 'Give it a name your friends will recognise. You can then send them its code.', confirm: 'Start group',
+        fields: [{ name: 'name', label: 'Group name', value: (FR.info.name || 'My') + "'s group" }] }).then(function (v) {
+        if (!v || !v.name) return;
+        var code = SF.newCode(function (n) { return window.crypto.getRandomValues(new Uint8Array(n)); });
+        var name = v.name.substring(0, 40);
+        frBusy('Starting the group…');
+        frAuth().then(function () {
+          return frRest('PUT', '/groups/' + code + '/meta', { name: name, createdBy: FR.uid, created: SERVER_TIME });
+        }).then(function () {
+          return frRest('PUT', '/groups/' + code + '/members/' + FR.uid, { name: FR.info.name, joined: SERVER_TIME });
+        }).then(function () {
+          FR.info.groups.push({ id: code, name: name, share: false });
+          FR.active = code; frSave(); frBusy('');
+          toast('Group started. Tap Invite to send friends the code.');
+        }).catch(function (e) { frFail('Could not start the group.', e); });
+      });
+    }
+    if (act === 'join') {
+      FR.choosing = false;
+      return ask({ title: 'Join a group', body: 'Paste or type the code a friend sent you (SKI-XXXX-XXXX-XXXX-XXXX). Pasting their whole message works too.', confirm: 'Join',
+        fields: [{ name: 'code', label: 'Code', value: '' }] }).then(function (v) {
+        if (!v) return;
+        var code = SF.parseCode(v.code);
+        if (!code) { toast('That does not look like a group code.'); return; }
+        if (FR.info.groups.some(function (x) { return x.id === code; })) { FR.active = code; frSave(); renderFriends(); return; }
+        frBusy('Joining…');
+        frAuth().then(function () {
+          return frRest('PUT', '/groups/' + code + '/members/' + FR.uid, { name: FR.info.name, joined: SERVER_TIME });
+        }).then(function () {
+          return frRest('GET', '/groups/' + code + '/meta');
+        }).then(function (meta) {
+          FR.info.groups.push({ id: code, name: (meta && meta.name) || 'Group', share: false });
+          FR.active = code; frSave(); frBusy('');
+          toast('Joined ' + ((meta && meta.name) || 'the group'));
+        }).catch(function (e) {
+          frFail(e && (e.status === 401 || e.status === 403) ? 'No group has that code. Check it with your friend.' : 'Could not join the group.', e);
+        });
+      });
+    }
+    var g = FR.info.groups.filter(function (x) { return x.id === FR.active; })[0];
+    if (act === 'rename') {
+      return ask({ title: 'Your name', body: 'Friends see this name next to your position and messages.', confirm: 'Save',
+        fields: [{ name: 'name', label: 'Your name', value: FR.info.name }] }).then(function (v) {
+        var n = v && SF.cleanName(v.name);
+        if (!n) return;
+        FR.info.name = n; frSave();
+        Promise.all(FR.info.groups.map(function (x) { return frRest('PATCH', '/groups/' + x.id + '/members/' + FR.uid, { name: n }).catch(function () { return null; }); }))
+          .then(function () { renderFriends(); });
+      });
+    }
+    if (!g) return;
+    if (act === 'invite') {
+      var text = 'Join my Ski Tracker group "' + g.name + '" so we can find each other on the mountain. In the app, open Friends, tap Join with a code and paste this message, or type the code: ' +
+        SF.showCode(g.id) + '\nGet the app (Android): https://github.com/jsimmo45/ski-tracker/releases/latest/download/ski-tracker.apk';
+      return Bridge.shareText(text);
+    }
+    if (act === 'share') {
+      g.share = !g.share; frSave();
+      if (!g.share) frRest('DELETE', '/groups/' + g.id + '/pos/' + FR.uid).catch(function (e) { console.warn('could not remove position', e); });
+      toast(g.share ? (S.native && S.native.recording ? 'Sharing your location with ' + g.name : 'Your location will be shared with ' + g.name + ' while you record') : 'Location sharing off');
+      return renderFriends(true);
+    }
+    if (act === 'center') return updateFriendsMap(true);
+    if (act === 'leave') {
+      return ask({ title: 'Leave ' + g.name + '?', body: 'You stop seeing the group and its messages, and it stops seeing you. You can join again with its code.', confirm: 'Leave group', danger: true }).then(function (v) {
+        if (!v) return;
+        var gid = g.id;
+        frDisconnect();
+        frRest('DELETE', '/groups/' + gid + '/pos/' + FR.uid).catch(function () { return null; }).then(function () {
+          return frRest('DELETE', '/groups/' + gid + '/members/' + FR.uid);
+        }).catch(function (e) { console.warn('leave failed', e); }).then(function () {
+          FR.info.groups = FR.info.groups.filter(function (x) { return x.id !== gid; });
+          delete FR.data[gid];
+          FR.active = FR.info.groups.length ? FR.info.groups[0].id : null;
+          frSave(); renderFriends();
+        });
+      });
+    }
+  }
+
+  function frBusy(text) { FR.busy = text; FR.error = ''; renderFriends(); }
+  function frFail(text, e) { console.warn(text, e && e.message); FR.busy = ''; FR.error = text; renderFriends(); }
+
+  /** Send a message (typed or a quick one) to the active group. */
+  function frSend(text) {
+    var g = FR.active, t = String(text || '').trim().substring(0, 300);
+    if (!g || !t) return Promise.resolve();
+    return frRest('POST', '/groups/' + g + '/msgs', { from: FR.uid, name: FR.info.name, text: t, t: SERVER_TIME })
+      .then(function () { console.info('friends message sent'); })
+      .catch(function (e) { frFail('The message was not sent. Check the connection.', e); });
+  }
+
+  /** Start streaming when the app is open, stop when it is not. */
+  function frWake() {
+    frInfo();
+    if (FR.info.configured && FR.active && !document.hidden) frConnect();
+    if (document.hidden) frDisconnect();
+  }
+
   // ------------------------------------------------------------------ events
 
   document.addEventListener('click', function (ev) {
@@ -2377,6 +3000,8 @@
       return;
     }
     if (t.dataset.trailsort) return sortTrails(t.dataset.trailsort);
+    if (t.dataset.fr) return friendsAction(t.dataset.fr);
+    if (t.dataset.ping) return frSend(t.dataset.ping);
     if (t.dataset.trail !== undefined) return toggleTrail(t.dataset.trail);
     if (t.dataset.photo !== undefined) return openPhotoViewer(Number(t.dataset.photo));
     if (t.dataset.tab) return show(t.dataset.tab);
@@ -2429,9 +3054,29 @@
     renderTrailStats();
   }
 
+  document.addEventListener('submit', function (ev) {
+    if (ev.target.id === 'fr-name-form') {
+      ev.preventDefault();
+      var n = SF.cleanName($('fr-name').value);
+      if (!n) return;
+      frInfo(); FR.info.name = n; frSave(); renderFriends();
+    }
+    if (ev.target.id === 'fr-compose') {
+      ev.preventDefault();
+      var input = $('fr-text'), text = input.value;
+      if (!text.trim()) return;
+      input.value = '';
+      frSend(text);
+    }
+  });
+
   document.addEventListener('change', function (ev) {
     if (ev.target.id === 'season-pick') { S.season = Number(ev.target.value); renderDays(); }
     if (ev.target.id === 'map-base') Map3.setBase(ev.target.value);
+    if (ev.target.id === 'fr-group') {
+      if (ev.target.value === '+new') { FR.choosing = true; renderFriends(); return; }
+      FR.active = ev.target.value; frSave(); frDisconnect(); renderFriends();
+    }
     if (ev.target.id === 'file-import' && ev.target.files && ev.target.files.length) {
       importFiles(ev.target.files).then(function () { ev.target.value = ''; });
     }
@@ -2467,6 +3112,19 @@
     if (ev.type === 'saved') toast(ev.ok ? 'Saved ' + (ev.name || 'file') : 'Not saved');
     if (ev.type === 'message' && ev.text) toast(ev.text);
     if (ev.type === 'photos' && S.view === 'day' && S.day) loadPhotos(false, true);
+    if (ev.type === 'friends-token') { frTokenEvent(ev); return; }
+    if (ev.type === 'open' && ev.view === 'friends') {
+      // A tapped message notification: show that group's messages.
+      frInfo();
+      if (ev.group && FR.info.groups.some(function (g) { return g.id === ev.group; }) && ev.group !== FR.active) {
+        frDisconnect();
+        FR.active = ev.group;
+        Settings.set('friends.active', FR.active);
+      }
+      show('friends');
+      frWake();
+      return;
+    }
     tick();
     if (S.view === 'settings') renderSettings();
   };
@@ -2488,11 +3146,15 @@
   // ------------------------------------------------------------------ start-up
 
   refreshDays();
+  frWake();
   show('record');
   ensureSummaries().then(function () { S.live.mode = ''; if (S.view === 'record') tick(); });
   // Once a second is enough for a stopwatch and costs nothing when the page is hidden.
   setInterval(function () { if (!document.hidden) tick(); }, 1000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { tick(); if (S.view === 'days') { refreshDays(); renderDays(); } } });
+  document.addEventListener('visibilitychange', function () {
+    frWake();
+    if (!document.hidden) { tick(); if (S.view === 'days') { refreshDays(); renderDays(); } if (S.view === 'friends') renderFriends(); }
+  });
   window.addEventListener('online', function () {
     trailsFailed = {};
     ensureTrails();

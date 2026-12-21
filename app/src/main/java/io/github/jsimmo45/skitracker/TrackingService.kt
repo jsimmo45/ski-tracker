@@ -79,6 +79,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private var lastFixElapsedMs = 0L
     private var lastStateWriteMs = 0L
     private var handler: Handler? = null
+    /** Sends the position to friends and turns their messages into notifications; null when not recording. */
+    private var friends: FriendsLink? = null
 
     /** Rewrites [RecorderState] when no fix has done so recently, so the screen knows the recorder is alive. */
     private val heartbeat = object : Runnable {
@@ -220,6 +222,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             Log.e(TAG, "Could not request GPS updates", e)
         }
 
+        friends = FriendsLink(this).also { it.start() }
+
         Log.i(TAG, "Recording $id")
     }
 
@@ -251,6 +255,10 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             }
             writer = null
         }
+        // Before the wake lock goes, so the phone stays awake long enough
+        // to take this phone's position off friends' maps.
+        friends?.stop()
+        friends = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -323,6 +331,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
                 .put("alt", finiteOrNull(msl ?: if (location.hasAltitude()) location.altitude else null))
                 .put("spd", finiteOrNull(if (location.hasSpeed()) location.speed.toDouble() else null))
                 .put("hacc", finiteOrNull(if (location.hasAccuracy()) location.accuracy.toDouble() else null))
+            friends?.onFix(location.latitude, location.longitude, (msl ?: if (location.hasAltitude()) location.altitude else null)?.takeIf { it.isFinite() })
         }
         publishState()
     }
@@ -407,7 +416,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
      * phones never load a class that refers to it.
      */
     @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private object MslAltitude {
+    internal object MslAltitude {
         private val converter = AltitudeConverter()
 
         fun of(context: Context, location: Location): Double? {

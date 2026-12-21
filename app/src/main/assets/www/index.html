@@ -41,6 +41,14 @@
     <div id="day-body"></div>
   </section>
 
+  <!-- Friends: find each other on the mountain, and messages -->
+  <section id="view-friends" class="view" aria-labelledby="friends-title" hidden>
+    <header class="masthead">
+      <h1 id="friends-title">Friends</h1>
+    </header>
+    <div id="friends-body"></div>
+  </section>
+
   <!-- Settings -->
   <section id="view-settings" class="view" aria-labelledby="settings-title" hidden>
     <header class="masthead">
@@ -54,6 +62,7 @@
 <nav id="tabs" aria-label="Sections">
   <button type="button" data-tab="record" aria-current="page">Record</button>
   <button type="button" data-tab="days">Days</button>
+  <button type="button" data-tab="friends">Friends<span class="badge" id="friends-badge" hidden></span></button>
   <button type="button" data-tab="settings">Settings</button>
 </nav>
 
@@ -67,6 +76,8 @@
 <script src="engine.js"></script>
 <script src="formats.js"></script>
 <script src="trails.js"></script>
+<script src="weather.js"></script>
+<script src="friends.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

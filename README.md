@@ -57,6 +57,20 @@ After that, updates install over each other as usual.
   States only), topographic, street.
 - **Export**: GPX, the raw fix log, or a KML file that opens in Google Earth
   with each run coloured by its difficulty.
+- **Weather**: the Record screen shows the weather where you are, at your
+  altitude: temperature and feels-like, sky, wind and gusts, today's high and
+  low, snow today and visibility. It updates every 15 minutes, or sooner once
+  you have moved a few kilometres or 300 m up or down.
+- **Friends**: start a group and send its invite code to friends (Invite
+  opens the share menu); they join by pasting it in. Each person turns
+  "Share my location with this group" on for themselves; it is off until
+  they do. While you record with it on, your position goes to the group
+  every 15 seconds, and it is taken down when you stop or turn sharing off.
+  The Friends tab shows everyone sharing on a map, with distance, direction
+  and height from you, and the group's messages: type one or tap a quick
+  one (Meet at the lift, Lunch?, ...). While you record, friends' messages
+  arrive as notifications with the phone in your pocket. Friends needs a
+  Firebase project of your own; see [Friends setup](#friends-setup).
 
 Driving to and from the mountain is recognised and left out of the totals, so
 the recording can be started in the car park, or before the drive.
@@ -174,6 +188,43 @@ Real GPS tracks are deliberately kept out of the repository (`.gitignore`
 excludes `.skiz` and `.gpx`); the tests generate their own data at an
 arbitrary location.
 
+## Friends setup
+
+Friends talks to a Firebase Realtime Database that you own, through
+Firebase's REST interface (no Google libraries in the app). The free Spark
+plan is plenty. Once:
+
+1. At [console.firebase.google.com](https://console.firebase.google.com),
+   create a project. Analytics is not needed.
+2. **Authentication** > Get started > Sign-in method: enable **Anonymous**.
+   Nobody makes an account; each phone gets an anonymous identity.
+3. **Realtime Database** > Create database, in locked mode. On its **Rules**
+   tab, replace everything with the contents of
+   [`firebase/database.rules.json`](firebase/database.rules.json) and
+   publish.
+4. Add two repository secrets (Settings > Secrets and variables > Actions):
+
+| Secret | Where to find it |
+| --- | --- |
+| `FIREBASE_API_KEY` | Project settings > General > Web API key |
+| `FIREBASE_DATABASE_URL` | Realtime Database > Data tab, the address at the top (`https://….firebaseio.com` or `https://….firebasedatabase.app`) |
+
+The next build includes them, and its emulator test checks the database and
+rules end to end with two throwaway identities (it leaves nothing behind).
+The API key only names the project; what anyone can read or write is decided
+by the rules:
+
+- a group's id is its invite code, 16 random characters (about 80 bits), so
+  groups cannot be found by guessing;
+- only members can read a group, and joining needs the code;
+- each person can write only their own name and position, and messages only
+  under their own identity; positions must be real coordinates and messages
+  are at most 300 characters;
+- only the person who started a group can delete it.
+
+Without the secrets the Friends tab says it is not set up, and nothing else
+changes.
+
 ## Signing key
 
 Released APKs are signed with a private key kept in two GitHub repository
@@ -199,6 +250,16 @@ signs only test builds.
 Tracks are stored in the app's private storage and are never uploaded by the
 app. Network use, when the phone is online:
 
+- the weather for where you are, from [Open-Meteo](https://open-meteo.com):
+  the request carries your position (rounded to about 1 km) and altitude, and no
+  identifier;
+- Friends, only if you join a group: your chosen name, your messages and,
+  only for groups where you turned sharing on and only while you are
+  recording, your latest position (replaced each time, not a track), go to
+  the app's Firebase database, where only that group's members can read
+  them. Your position is removed when you stop recording or turn sharing off.
+  Leaving a group removes you from it;
+
 - map tiles for the area on screen: satellite imagery from the USGS, the
   topographic map from OpenTopoMap, the street map from OpenStreetMap, and
   terrain heights from the AWS open data elevation tiles;
@@ -220,4 +281,5 @@ Code: MIT, see `LICENSE`. Bundled: [MapLibre GL JS](https://maplibre.org)
 typeface (SIL OFL 1.1); their licence texts are in
 `app/src/main/assets/www/vendor/`. Map and trail data © OpenStreetMap
 contributors; topographic map © OpenTopoMap (CC-BY-SA); imagery USGS The
-National Map; terrain Mapzen and AWS Open Data.
+National Map; terrain Mapzen and AWS Open Data. Weather data by
+[Open-Meteo.com](https://open-meteo.com) (CC BY 4.0).

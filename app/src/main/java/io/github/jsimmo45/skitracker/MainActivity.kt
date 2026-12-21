@@ -76,12 +76,31 @@ class MainActivity : Activity() {
 
         webView = createWebView()
         handleDebugIntent(intent)
+        handleOpenIntent(intent)
     }
+
+    /**
+     * A tapped message notification names the screen to show ("open":
+     * "friends") and the group. The page may still be loading, so the
+     * event is sent once it has finished (see [AssetClient.onPageFinished]),
+     * or straight away if it is already up.
+     */
+    private fun handleOpenIntent(intent: Intent?) {
+        if (intent?.getStringExtra("open") != "friends") return
+        val event = JSONObject().put("type", "open").put("view", "friends").put("group", intent.getStringExtra("group") ?: "")
+        intent.removeExtra("open")
+        if (pageReady) emit(event) else pendingOpen = event
+    }
+
+    /** Whether the page has loaded, so events reach it. */
+    private var pageReady = false
+    private var pendingOpen: JSONObject? = null
 
     /** Make the WebView, show it, and load the bundled page. */
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(): WebView {
         val view = WebView(this)
+        pageReady = false
         setContentView(view)
         view.settings.apply {
             javaScriptEnabled = true
@@ -102,6 +121,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleDebugIntent(intent)
+        handleOpenIntent(intent)
     }
 
     override fun onResume() {
@@ -254,6 +274,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Open the phone's share sheet with plain text. */
+    fun shareText(text: String) {
+        try {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            startActivity(Intent.createChooser(send, "Send invite"))
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not share text", e)
+            message("This phone could not open the share menu.")
+        }
+    }
+
     // ------------------------------------------------------------------ settings
 
     /**
@@ -368,6 +399,9 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ page plumbing
 
     /** Deliver an event to the page's `window.onNativeEvent`. Must be called on the main thread. */
+    /** Send an event to the page; for the bridge, whose answers can arrive after a call returns. Main thread only. */
+    fun postEvent(event: JSONObject) = emit(event)
+
     private fun emit(event: JSONObject) {
         webView.evaluateJavascript("window.onNativeEvent && window.onNativeEvent($event)", null)
     }
@@ -390,7 +424,7 @@ class MainActivity : Activity() {
      * (see app/build.gradle.kts). They let that test drive the app without
      * tapping the screen:
      *
-     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer|add-test-photo|share-day
+     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer|add-test-photo|share-day|friends-selftest
      */
     private fun handleDebugIntent(intent: Intent?) {
         if (!resources.getBoolean(R.bool.test_hooks)) return
@@ -405,6 +439,11 @@ class MainActivity : Activity() {
             // The documented way to make a WebView's renderer crash, for testing onRenderProcessGone.
             "crash-renderer" -> webView.post { webView.loadUrl("chrome://crash") }
             "add-test-photo" -> Thread { Photos.addTestPhoto(this) }.start()
+            // Checks the Friends database and its rules with two throwaway
+            // sign-ins; logs "friends selftest PASS" or where it failed.
+            "friends-selftest" -> Thread {
+                if (Friends.configured(this)) Friends.selfTest(this) else Log.i(TAG, "friends selftest skipped: not configured")
+            }.start()
             "share-day" -> webView.post {
                 webView.evaluateJavascript(
                     "(function(){var b=document.querySelector('.day-head [data-act=\"share\"]');if(b)b.click();})()", null
@@ -523,6 +562,13 @@ class MainActivity : Activity() {
          * new one loads the page again. The page reads everything it shows
          * from disk and from the recorder, so nothing is lost.
          */
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (view !== webView) return
+            pageReady = true
+            pendingOpen?.let { emit(it) }
+            pendingOpen = null
+        }
+
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Log.w(TAG, "Page renderer gone (crashed: ${detail.didCrash()}); reloading the page")
             if (view !== webView) return true

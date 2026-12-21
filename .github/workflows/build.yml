@@ -15,6 +15,11 @@
 #   SIGNING_KEYSTORE_BASE64  the PKCS12 key file, base64-encoded
 #   SIGNING_PASSWORD         its password
 # Without them the APK is built unsigned and nothing is published.
+#
+# Friends (optional) needs two more, from the Firebase project:
+#   FIREBASE_API_KEY         the project's Web API key
+#   FIREBASE_DATABASE_URL    the Realtime Database's address
+# With them, the emulator test also checks the database's rules end to end.
 name: build
 
 on:
@@ -32,6 +37,10 @@ concurrency:
 env:
   VERSION_CODE: ${{ github.run_number }}
   VERSION_NAME: 0.1.${{ github.run_number }}
+  # Friends: the Firebase project the app talks to (see README). Optional;
+  # without them the Friends tab says it is not set up.
+  FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+  FIREBASE_DATABASE_URL: ${{ secrets.FIREBASE_DATABASE_URL }}
 
 jobs:
   test:

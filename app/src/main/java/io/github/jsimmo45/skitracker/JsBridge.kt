@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
@@ -161,6 +162,81 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
             .put("sdk", Build.VERSION.SDK_INT)
             .toString()
     }
+
+    // ------------------------------------------------------------------ weather and friends
+
+    /**
+     * The phone's most recent position from any source, for the weather
+     * when nothing is being recorded, as JSON {lat, lon, alt, t, acc}, or
+     * "" when there is none or no permission. Never turns the GPS on.
+     */
+    @JavascriptInterface
+    fun lastLocation(): String = guarded("") {
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION) && !granted(Manifest.permission.ACCESS_COARSE_LOCATION)) return@guarded ""
+        val lm = activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val best = lm.getProviders(true).mapNotNull {
+            try { lm.getLastKnownLocation(it) } catch (e: SecurityException) { null }
+        }.maxByOrNull { it.elapsedRealtimeNanos } ?: return@guarded ""
+        val alt: Double? = if (!best.hasAltitude()) null
+            else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) (TrackingService.MslAltitude.of(activity, best) ?: best.altitude)
+            else best.altitude
+        val ageMs = (SystemClock.elapsedRealtimeNanos() - best.elapsedRealtimeNanos) / 1_000_000
+        JSONObject()
+            .put("lat", best.latitude)
+            .put("lon", best.longitude)
+            .put("alt", if (alt != null && alt.isFinite()) alt else JSONObject.NULL)
+            .put("t", (System.currentTimeMillis() - ageMs) / 1000.0)
+            .put("acc", if (best.hasAccuracy()) best.accuracy.toDouble() else JSONObject.NULL)
+            .toString()
+    }
+
+    /** Open the phone's share sheet with plain text (an invite code, say). */
+    @JavascriptInterface
+    fun shareText(text: String) {
+        activity.runOnUiThread { activity.shareText(text.take(2000)) }
+    }
+
+    /** Whether this build has a Friends database, the user's name and their groups, as JSON. */
+    @JavascriptInterface
+    fun friendsInfo(): String = guarded("{\"configured\":false}") {
+        val state = Friends.readState(activity)
+        JSONObject()
+            .put("configured", Friends.configured(activity))
+            .put("dbUrl", Friends.dbUrl(activity))
+            .put("name", state.optString("name", ""))
+            .put("groups", state.optJSONArray("groups") ?: org.json.JSONArray())
+            .toString()
+    }
+
+    /** Save the user's name, groups and sharing choices (the recorder picks them up within a minute). */
+    @JavascriptInterface
+    fun friendsSave(json: String) {
+        guarded(Unit) { Friends.writeState(activity, JSONObject(json)) }
+    }
+
+    /**
+     * Get a database sign-in token, signing in the first time. Answers
+     * later with a "friends-token" event carrying [id], so the page is not
+     * held up while the phone talks to the sign-in service.
+     */
+    @JavascriptInterface
+    fun friendsToken(id: String) {
+        network.execute {
+            val event = JSONObject().put("type", "friends-token").put("id", id)
+            try {
+                if (!Friends.configured(activity)) throw IllegalStateException("This copy of the app has no Friends server set up.")
+                val a = Friends.auth(activity, true) ?: throw IllegalStateException("Could not sign in")
+                event.put("ok", true).put("token", a.token).put("uid", a.uid).put("exp", a.expiresAt)
+            } catch (e: Exception) {
+                Log.w(TAG, "Friends sign-in failed: ${e.message}")
+                event.put("ok", false).put("error", if (e is java.io.IOException) "Could not reach the server. Check your connection." else (e.message ?: "Could not sign in"))
+            }
+            activity.runOnUiThread { activity.postEvent(event) }
+        }
+    }
+
+    /** One thread for the bridge's network calls, so the page's thread never waits on them. */
+    private val network = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "ski-tracker-bridge-net").apply { isDaemon = true } }
 
     private fun granted(permission: String): Boolean =
         activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
