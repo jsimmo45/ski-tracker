@@ -121,10 +121,16 @@ jobs:
     name: Emulator smoke test
     needs: apk
     runs-on: ubuntu-latest
+    # Read-only: this job runs an action from outside GitHub (the emulator
+    # runner), which must not be able to change the repository that the
+    # signed APK is built from. The action is pinned to an exact commit for
+    # the same reason; a tag such as v2 can be moved by its owner.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: apk
@@ -134,7 +140,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Record a simulated run on an emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: google_apis
@@ -147,10 +153,24 @@ jobs:
         with:
           name: smoke-test-output
           path: smoke-out
-      # When the emulator test fails, also push its screenshots and logs to a
-      # ci-smoke branch, where they can be read without downloading the artifact.
-      - name: Publish failure output to the ci-smoke branch
-        if: failure()
+
+  # When the emulator test fails, its screenshots and logs also go to a
+  # ci-smoke branch, where they can be read without downloading the artifact.
+  # A job of its own, so that write access is held only by steps that run
+  # GitHub's own actions and plain git on files that are never executed.
+  smoke-output:
+    name: Publish failed test output
+    needs: smoke
+    if: ${{ always() && needs.smoke.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-test-output
+          path: smoke-out
+      - name: Push to the ci-smoke branch
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -192,4 +212,4 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Ski Tracker $VERSION_NAME" \
             --latest \
-            --notes "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Download ski-tracker.apk on your phone and open it to install or update. If Android says the app is not compatible with the copy you have, that copy came from a test build signed with a different key: export your days (Settings), uninstall it, install this one and import them again. That happens only once."
+            --notes "Built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Download ski-tracker.apk on your phone and open it to install or update. If Android says the app is not compatible with the copy you have, that copy came from a test build signed with a different key: back up your days (Settings, Back up all days), uninstall it, install this one and restore the backup (Settings, Restore a backup). That happens only once."

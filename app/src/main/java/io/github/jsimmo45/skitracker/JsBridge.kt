@@ -109,6 +109,30 @@ class JsBridge(private val activity: MainActivity, private val store: TrackStore
         activity.runOnUiThread { activity.requestSaveFile(name, mime, bytes) }
     }
 
+    private val cache = PageCache(activity)
+
+    /** Something the page stored with [writeCache] (a downloaded trail map), or "" if there is none. */
+    @JavascriptInterface
+    fun readCache(name: String): String = guarded("") { cache.read(name) }
+
+    /** Keep something the page can download again; see [PageCache]. An empty text removes it. */
+    @JavascriptInterface
+    fun writeCache(name: String, text: String) {
+        guarded(Unit) { cache.write(name, text) }
+    }
+
+    /** Save every day to one file the user chooses a place for; the result comes back as a "backup" event. */
+    @JavascriptInterface
+    fun backupAll() {
+        activity.runOnUiThread { activity.requestBackup() }
+    }
+
+    /** Add the days from a backup file the user picks; the result comes back as a "restore" event. */
+    @JavascriptInterface
+    fun restoreBackup() {
+        activity.runOnUiThread { activity.requestRestore() }
+    }
+
     /** Open a system settings screen or permission prompt; see [MainActivity.openSettings]. */
     @JavascriptInterface
     fun openSettings(what: String) {

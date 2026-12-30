@@ -149,6 +149,7 @@ section.block > h2 {
 }
 
 .btn:active { background: var(--rule); }
+.btn[disabled] { opacity: 0.45; }
 
 .btn.primary { background: var(--piste); border-color: var(--piste); color: #fff; }
 .btn.primary:active { background: #0f3f96; }
@@ -440,7 +441,8 @@ body.photo-open { overflow: hidden; }
 .mapwrap.full .map-bar .seg-switch button { flex: none; min-height: 46px; padding: 0 11px; background: var(--paper); }
 .mapwrap.full .map-bar .seg-switch button[aria-pressed="true"] { background: var(--ink); color: #fff; }
 .mapwrap.full .map-bar select { min-height: 46px; padding: 0 10px; border: 1.5px solid var(--ink); border-radius: 6px; background: var(--paper); font-weight: 620; }
-.mapwrap.full .maplibregl-ctrl-bottom-right { bottom: calc(80px + var(--safe-b)); }
+/* Above the bottom bar, whose height (one row of buttons or two) the page measures; see Map3.fitBar. */
+.mapwrap.full .maplibregl-ctrl-bottom-right { bottom: var(--map-bar-h, calc(80px + var(--safe-b))); }
 body.map-full #tabs { display: none; }
 
 .maplibregl-ctrl-attrib { font-family: inherit; font-size: 11px; }
@@ -613,6 +615,9 @@ dialog .btn-row { margin-top: 18px; }
 .fr-people li:last-child { border-bottom: 0; }
 .fr-people .who { display: flex; flex-direction: column; min-width: 0; }
 .fr-people .who span { color: var(--ink-2); font-size: 14.5px; }
+/* Which trail or lift a friend is on: the line people look for first, so it reads as strongly as the name. */
+.fr-people .who .place { color: var(--ink); font-size: 15.5px; font-weight: 600; }
+.fr-people .who .place .lvl { margin-right: 6px; }
 .fr-people li.stale .dot { opacity: 0.55; }
 .fr-people.compact { margin-bottom: 10px; }
 .fr-msgs { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 10px; }

@@ -39,7 +39,7 @@ check() {
 
 # Number of fixes in the track log on the device (comment lines excluded).
 fix_count() {
-  adb shell "run-as $PKG sh -c 'cat files/tracks/*.csv 2>/dev/null'" | grep -vc '^#' || true
+  adb shell "run-as $PKG sh -c 'cat files/tracks/*.csv 2>/dev/null; zcat files/tracks/*.csv.gz 2>/dev/null'" | grep -vc '^#' || true
 }
 
 # Feed GPS fixes FROM..TO, one a second, moving downhill at roughly 10 m/s.
@@ -171,10 +171,54 @@ if [ -n "${FIREBASE_API_KEY:-}" ] && [ -n "${FIREBASE_DATABASE_URL:-}" ]; then
   done
   adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-friends.txt" || true
   grep -o "friends selftest.*" "$OUT/logcat-friends.txt" | head -1 | while read -r line; do note "info: $line"; done
+  # Which version of the database rules is published (see firebase/database.rules.json).
+  grep -o "friends rules: .*" "$OUT/logcat-friends.txt" | head -1 | while read -r line; do note "info: $line"; done
   check "the Friends database and its rules work" has "friends selftest PASS" "$OUT/logcat-friends.txt"
 else
   note "info: no Friends server in this build; database self-test skipped"
 fi
+
+# Backup: every day written to a zip, restored into an empty store and
+# compared, plus a restore of files that are not backups (refused) or that
+# try to write outside the folder (ignored).
+adb shell am start -n "$ACTIVITY" --es debug backup-selftest > /dev/null
+for _ in $(seq 1 20); do
+  adb logcat -d | grep -q "backup selftest" && break
+  sleep 1
+done
+adb logcat -d | grep -E "SkiTracker" > "$OUT/logcat-backup.txt" || true
+note "info: $(grep -o "backup selftest.*" "$OUT/logcat-backup.txt" | head -1)"
+check "a backup restores every day identically" has "backup selftest PASS" "$OUT/logcat-backup.txt"
+
+# Finished days are stored compressed (normally once a day old; the hook
+# does it now). The day must still open, with the same numbers as before.
+before=$(adb shell "run-as $PKG sh -c 'cat files/tracks/*.json'" | grep -o '"skiVertical":[0-9.]*' | head -1)
+fixes_plain=$(fix_count)
+adb shell am start -n "$ACTIVITY" --es debug compress-now > /dev/null
+for _ in $(seq 1 20); do
+  adb logcat -d | grep -q "upkeep: compressed" && break
+  sleep 1
+done
+adb shell "run-as $PKG sh -c 'ls files/tracks'" | tr -d '\r' > "$OUT/tracks-after-compress.txt"
+note "info: $(adb logcat -d | grep -o "upkeep: compressed.*" | tail -1); files: $(tr '\n' ' ' < "$OUT/tracks-after-compress.txt")"
+check "the finished day's log is compressed" has_e '\.csv\.gz$' "$OUT/tracks-after-compress.txt"
+check "no plain log is left beside it" lacks '\.csv$' "$OUT/tracks-after-compress.txt"
+fixes_gz=$(fix_count)
+check "the compressed log holds the same fixes ($fixes_plain then $fixes_gz)" equals "$fixes_plain" "$fixes_gz"
+adb logcat -c
+adb shell am force-stop "$PKG"
+adb shell am start -W -n "$ACTIVITY" > /dev/null
+sleep 6
+adb shell am start -n "$ACTIVITY" --es debug open-last > /dev/null
+sleep 6
+adb exec-out screencap -p > "$OUT/07-day-from-compressed.png"
+adb logcat -d | grep -E "SkiTracker|AndroidRuntime|FATAL" > "$OUT/logcat-compressed.txt" || true
+after=$(adb shell "run-as $PKG sh -c 'cat files/tracks/*.json'" | grep -o '"skiVertical":[0-9.]*' | head -1)
+check "the app reopens on compressed days without a crash" lacks "FATAL EXCEPTION" "$OUT/logcat-compressed.txt"
+check "the page has no script errors reading a compressed day" lacks "page: .*(Uncaught|SyntaxError|ReferenceError|TypeError)" "$OUT/logcat-compressed.txt"
+check "the compressed day's numbers are unchanged (${before:-none} then ${after:-none})" equals "${before:-a}" "${after:-b}"
+note "info: $(grep -o "day opened.*" "$OUT/logcat-compressed.txt" | tail -1 | cut -c1-80)"
+check "the page opens the compressed day with all its fixes" has "day opened $fixes_plain fixes" "$OUT/logcat-compressed.txt"
 
 # Sharing a day opens the phone's share sheet with the report.
 adb shell am start -n "$ACTIVITY" --es debug share-day > /dev/null
@@ -213,6 +257,9 @@ adb shell am start -n "$ACTIVITY" --es debug stop > /dev/null
 sleep 6
 n6=$(fix_count)
 check "a second recording on the same day adds to it ($n5 -> $n6 fixes)" at_least "$n6" $((n5 + 20))
+# That day's log had been compressed (above), so this also shows that a
+# compressed day is reopened with everything it held.
+check "carrying on with a compressed day keeps its earlier fixes ($fixes_plain before, $n6 now)" at_least "$n6" $((fixes_plain + 20))
 check "the same day has one log, not two" equals "$(csv_files)" "1"
 adb shell "run-as $PKG sh -c 'cat files/tracks/*.csv'" > "$OUT/track.csv"
 adb logcat -d | grep -E "SkiTracker|AndroidRuntime|FATAL" > "$OUT/logcat.txt" || true

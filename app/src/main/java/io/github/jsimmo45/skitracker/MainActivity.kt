@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
@@ -36,6 +37,10 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The app's only screen: a WebView showing the interface in assets/www.
@@ -91,6 +96,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = TrackStore(this)
+        upkeep()
 
         if (isDebuggable()) WebView.setWebContentsDebuggingEnabled(true)
 
@@ -403,6 +409,111 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ backup
+
+    /**
+     * Housekeeping on the stored days (see [TrackStore.maintain]), in the
+     * background and at low priority so that opening the app does not wait
+     * for it. The first run after an update compresses every older day.
+     */
+    private fun upkeep(idleMs: Long = TrackStore.COMPRESS_AFTER_MS) {
+        Thread({
+            try {
+                val n = store.maintain(RecorderState.recordingTrack(this), idleMs)
+                if (n > 0 || idleMs == 0L) Log.i(TAG, "upkeep: compressed $n finished days")
+            } catch (e: Exception) {
+                Log.w(TAG, "Housekeeping failed", e)
+            }
+        }, "ski-tracker-upkeep").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }.start()
+    }
+
+    /** One backup or restore at a time. */
+    private val transferring = AtomicBoolean(false)
+
+    /** Ask where to keep a backup of every day, then write it there. The result arrives as a "backup" event. */
+    fun requestBackup() {
+        val name = "ski-tracker-backup-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".zip"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/zip")
+            .putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(intent, REQUEST_BACKUP)
+        } catch (e: Exception) {
+            Log.w(TAG, "No app can save files", e)
+            emit(JSONObject().put("type", "backup").put("ok", false).put("error", "This phone has no app that can save files."))
+        }
+    }
+
+    /** Ask for a backup file, then add the days in it that this phone does not have. The result arrives as a "restore" event. */
+    fun requestRestore() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        try {
+            startActivityForResult(intent, REQUEST_RESTORE)
+        } catch (e: Exception) {
+            Log.w(TAG, "No app can open files", e)
+            emit(JSONObject().put("type", "restore").put("ok", false).put("error", "This phone has no app that can open files."))
+        }
+    }
+
+    /** Write the backup to the place the user chose. Off the main thread: it can be a cloud folder. */
+    private fun writeBackup(uri: Uri) {
+        if (!transferring.compareAndSet(false, true)) {
+            emit(JSONObject().put("type", "backup").put("ok", false).put("error", "A backup or restore is still running."))
+            return
+        }
+        Thread {
+            val event = JSONObject().put("type", "backup")
+            try {
+                val out = contentResolver.openOutputStream(uri) ?: throw IOException("Could not open the file")
+                val days = Backup.write(store, out, appVersion())
+                event.put("ok", true).put("days", days)
+            } catch (e: Exception) {
+                Log.w(TAG, "Backup failed", e)
+                // Do not leave an empty or partial file that looks like a backup.
+                try {
+                    DocumentsContract.deleteDocument(contentResolver, uri)
+                } catch (x: Exception) {
+                    Log.w(TAG, "Could not remove the unfinished backup")
+                }
+                event.put("ok", false).put("error", "The backup could not be written there.")
+            } finally {
+                transferring.set(false)
+            }
+            runOnUiThread { emit(event) }
+        }.start()
+    }
+
+    /** Read a backup the user picked. Off the main thread. */
+    private fun readBackup(uri: Uri) {
+        if (!transferring.compareAndSet(false, true)) {
+            emit(JSONObject().put("type", "restore").put("ok", false).put("error", "A backup or restore is still running."))
+            return
+        }
+        Thread {
+            val event = JSONObject().put("type", "restore")
+            try {
+                val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not open the file")
+                val r = input.use { Backup.restore(store, it, File(cacheDir, "restore")) }
+                event.put("ok", true).put("added", r.added).put("present", r.present).put("damaged", r.damaged)
+            } catch (e: Backup.NotABackup) {
+                event.put("ok", false).put("error", e.message)
+            } catch (e: Exception) {
+                Log.w(TAG, "Restore failed", e)
+                event.put("ok", false).put("error", if (e is IOException && e.message?.startsWith("This backup") == true) e.message else "That file could not be read as a backup.")
+            } finally {
+                transferring.set(false)
+            }
+            runOnUiThread { emit(event) }
+        }.start()
+    }
+
     // ------------------------------------------------------------------ settings
 
     /**
@@ -480,6 +591,16 @@ class MainActivity : Activity() {
                 fileChooser = null
                 callback?.onReceiveValue(pickedUris(resultCode, data))
             }
+            REQUEST_BACKUP -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) emit(JSONObject().put("type", "backup").put("ok", false).put("cancelled", true))
+                else writeBackup(uri)
+            }
+            REQUEST_RESTORE -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) emit(JSONObject().put("type", "restore").put("ok", false).put("cancelled", true))
+                else readBackup(uri)
+            }
             REQUEST_SAVE -> {
                 val save = pendingSave
                 pendingSave = null
@@ -542,7 +663,7 @@ class MainActivity : Activity() {
      * (see app/build.gradle.kts). They let that test drive the app without
      * tapping the screen:
      *
-     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer|add-test-photo|share-day|friends-selftest
+     *     adb shell am start -n <package>/.MainActivity --es debug start|stop|open-last|crash-renderer|add-test-photo|share-day|friends-selftest|compress-now|backup-selftest
      */
     private fun handleDebugIntent(intent: Intent?) {
         if (!resources.getBoolean(R.bool.test_hooks)) return
@@ -562,6 +683,10 @@ class MainActivity : Activity() {
             "friends-selftest" -> Thread {
                 if (Friends.configured(this)) Friends.selfTest(this) else Log.i(TAG, "friends selftest skipped: not configured")
             }.start()
+            // Compress every finished day now, whatever its age; logs "upkeep: compressed N finished days".
+            "compress-now" -> upkeep(0L)
+            // Back everything up, restore it into an empty store and compare; logs "backup selftest PASS" or what differed.
+            "backup-selftest" -> Thread { Backup.selfTest(store, File(cacheDir, "backup-selftest"), appVersion()) }.start()
             "share-day" -> webView.post {
                 webView.evaluateJavascript(
                     "(function(){var b=document.querySelector('.day-head [data-act=\"share\"]');if(b)b.click();})()", null
@@ -785,6 +910,8 @@ class MainActivity : Activity() {
         private const val REQUEST_PICK = 3
         private const val REQUEST_SAVE = 4
         private const val REQUEST_PHOTOS = 5
+        private const val REQUEST_BACKUP = 6
+        private const val REQUEST_RESTORE = 7
 
         /** Whether the notification permission has been requested in this process. */
         private var askedForNotifications = false

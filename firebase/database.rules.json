@@ -7,25 +7,42 @@
         ".validate": "$gid.matches(/^[2-9A-HJ-NP-Z]{16}$/)",
         "meta": {
           ".write": "auth != null && !data.exists() && newData.child('createdBy').val() === auth.uid",
-          ".validate": "newData.hasChildren(['name', 'createdBy', 'created']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 40"
+          ".validate": "newData.hasChildren(['name', 'createdBy', 'created'])",
+          "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40" },
+          "createdBy": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "created": { ".validate": "newData.isNumber() && newData.val() <= now" },
+          "$other": { ".validate": false }
         },
         "members": {
           "$uid": {
             ".write": "auth != null && auth.uid === $uid && root.child('groups').child($gid).child('meta').exists()",
-            ".validate": "newData.hasChildren(['name', 'joined']) && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 30"
+            ".validate": "newData.hasChildren(['name', 'joined'])",
+            "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 30" },
+            "joined": { ".validate": "newData.isNumber() && newData.val() <= now" },
+            "$other": { ".validate": false }
           }
         },
         "pos": {
           "$uid": {
-            ".write": "auth != null && auth.uid === $uid && root.child('groups').child($gid).child('members').child($uid).exists()",
-            ".validate": "newData.hasChildren(['lat', 'lon', 't']) && newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lon').isNumber() && newData.child('lon').val() >= -180 && newData.child('lon').val() <= 180"
+            ".write": "auth != null && root.child('groups').child($gid).child('members').child(auth.uid).exists() && (auth.uid === $uid || (!newData.exists() && data.child('t').val() < now - 10800000))",
+            ".validate": "newData.hasChildren(['lat', 'lon', 't'])",
+            "lat": { ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90" },
+            "lon": { ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180" },
+            "alt": { ".validate": "newData.isNumber() && newData.val() > -1000 && newData.val() < 10000" },
+            "t": { ".validate": "newData.isNumber() && newData.val() <= now && newData.val() > now - 60000" },
+            "$other": { ".validate": false }
           }
         },
         "msgs": {
           ".indexOn": ["t"],
           "$mid": {
             ".write": "auth != null && !data.exists() && newData.child('from').val() === auth.uid && root.child('groups').child($gid).child('members').child(auth.uid).exists()",
-            ".validate": "newData.hasChildren(['from', 'name', 'text', 't']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 300 && newData.child('t').isNumber() && newData.child('t').val() <= now"
+            ".validate": "newData.hasChildren(['from', 'name', 'text', 't'])",
+            "from": { ".validate": "newData.isString() && newData.val().length <= 128" },
+            "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 30" },
+            "text": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 300" },
+            "t": { ".validate": "newData.isNumber() && newData.val() <= now && newData.val() > now - 60000" },
+            "$other": { ".validate": false }
           }
         }
       }

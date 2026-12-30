@@ -300,3 +300,61 @@ test('trail statistics count each run once and keep the top speed and the last t
   assert.ok(by.Upper.metres > 0);
   assert.deepEqual(T.trailStats(res, {}), []);
 });
+
+// ------------------------------------------------------------------ where is a point?
+
+/** [lat, lon] a given number of metres north and east of a reference point. */
+function at(north, east) {
+  const lat0 = 38.41, lon0 = -79.99;
+  return [lat0 + north / M_LAT, lon0 + east / (111320 * Math.cos(lat0 * Math.PI / 180))];
+}
+
+test('a point is named by the trail it is on, or the lift it is on or beside', () => {
+  // A trail running north to south, a lift crossing it at its middle and
+  // running on to the east, and an unnamed trail 15 m west of the named one.
+  const trails = [
+    { id: 't1', name: 'Ballhooter', level: 'blue', area: false, c: [at(600, 0), at(300, 0), at(0, 0)] },
+    { id: 't2', name: '', level: 'green', area: false, c: [at(600, -15), at(0, -15)] },
+    { id: 't3', name: 'The Bowl', level: 'black', area: true, c: [at(900, 300), at(900, 500), at(700, 500), at(700, 300), at(900, 300)] }
+  ];
+  const lifts = [{ id: 'l1', name: 'Powder Monkey', kind: 'chair_lift', c: [at(300, -200), at(300, 400)] }];
+  const where = T.locator(trails, lifts);
+
+  // On the trail, well away from the lift.
+  let w = where(...at(500, 5), null);
+  assert.equal(w.kind, 'trail');
+  assert.equal(w.name, 'Ballhooter');
+  assert.equal(w.level, 'blue');
+  // The named trail is preferred to an unnamed one that is a little nearer.
+  w = where(...at(500, -9), null);
+  assert.equal(w.name, 'Ballhooter');
+  // Where the lift crosses the trail, movement decides: going up is the lift, going down the trail.
+  w = where(...at(300, 3), 1.2);
+  assert.deepEqual([w.kind, w.name, w.riding], ['lift', 'Powder Monkey', true]);
+  w = where(...at(300, 3), -2.5);
+  assert.deepEqual([w.kind, w.name], ['trail', 'Ballhooter']);
+  // Standing still there, the nearer one is named, and a lift is not called a ride.
+  w = where(...at(301, 20), 0);
+  assert.deepEqual([w.kind, w.riding], ['lift', false]);
+  // Along the lift, away from every trail, with no movement known.
+  w = where(...at(300, 250), null);
+  assert.deepEqual([w.kind, w.name, w.riding], ['lift', 'Powder Monkey', false]);
+  // Inside a trail mapped as an area, far from its edges.
+  w = where(...at(800, 400), -3);
+  assert.deepEqual([w.kind, w.name, w.metres], ['trail', 'The Bowl', 0]);
+  // Nowhere near anything.
+  assert.equal(where(...at(-500, 900), null), null);
+  assert.equal(where(NaN, 0, null), null);
+  // No map at all.
+  assert.equal(T.locator([], [])(38.41, -79.99, null), null);
+  // The lists handed in are left as they were (a day's matcher may share them).
+  assert.equal(Object.keys(trails[0]).join(), 'id,name,level,area,c');
+});
+
+test('a lift is called a lift only when its name does not already say so', () => {
+  assert.equal(T.liftLabel('Ballhooter'), 'Ballhooter lift');
+  assert.equal(T.liftLabel('Soaring Eagle Express'), 'Soaring Eagle Express');
+  assert.equal(T.liftLabel('Powderidge Lift'), 'Powderidge Lift');
+  assert.equal(T.liftLabel('Summit Gondola'), 'Summit Gondola');
+  assert.equal(T.liftLabel(''), '');
+});

@@ -57,6 +57,14 @@ After that, updates install over each other as usual.
   States only), topographic, street.
 - **Export**: GPX, the raw fix log, or a KML file that opens in Google Earth
   with each run coloured by its difficulty.
+- **Trail map**: a day's map and the Friends map show the resort's trails in
+  their sign colours, the lifts, and their names (the Trails button on a
+  day's map turns this off). It is drawn from the trail data already on the
+  phone, so it works with no signal, tiles or not.
+- **Back up all days** (Settings): one zip file holding every day, to keep
+  somewhere safe or to move to a new phone. **Restore a backup** adds the
+  days a phone does not have and changes nothing else. The zip holds plain
+  files (`days/<id>.csv`, `.json`), readable without the app.
 - **Weather**: the Record screen shows the weather where you are, at your
   altitude: temperature and feels-like, sky, wind and gusts, today's high and
   low, snow today and visibility. It updates every 15 minutes, or sooner once
@@ -66,8 +74,9 @@ After that, updates install over each other as usual.
   "Share my location with this group" on for themselves; it is off until
   they do. While you record with it on, your position goes to the group
   every 15 seconds, and it is taken down when you stop or turn sharing off.
-  The Friends tab shows everyone sharing on a map, with distance, direction
-  and height from you, and the group's messages: type one or tap a quick
+  The Friends tab shows everyone sharing on a map, with the trail or lift
+  each one is on ("On Ballhooter", "Riding Soaring Eagle Express"), their
+  distance, direction and height from you, and the group's messages: type one or tap a quick
   one (Meet at the lift, Lunch?, ...). While you record, friends' messages
   arrive as notifications with the phone in your pocket. Friends needs a
   Firebase project of your own; see [Friends setup](#friends-setup).
@@ -218,9 +227,18 @@ by the rules:
   groups cannot be found by guessing;
 - only members can read a group, and joining needs the code;
 - each person can write only their own name and position, and messages only
-  under their own identity; positions must be real coordinates and messages
-  are at most 300 characters;
+  under their own identity;
+- every entry holds exactly its own fields and nothing else: positions must
+  be real coordinates, names and messages have length limits (300 characters
+  for a message), and a position's or message's time must be the moment it
+  is written;
+- a position more than three hours old may be removed by any member, so one
+  left behind by a phone that died while sharing does not stay on the map;
 - only the person who started a group can delete it.
+
+When `firebase/database.rules.json` changes in the repository, publish it
+again on the database's Rules tab; the emulator test's output says whether
+the published rules are the current ones.
 
 Without the secrets the Friends tab says it is not set up, and nothing else
 changes.
@@ -248,7 +266,10 @@ signs only test builds.
 ## Privacy
 
 Tracks are stored in the app's private storage and are never uploaded by the
-app. Network use, when the phone is online:
+app. Android's own backup of the app to your Google account may include
+them, up to its limit of 25 MB (roughly 80 recorded days; once over it,
+Android backs up nothing for the app), which is why Settings has Back up all
+days. Network use, when the phone is online:
 
 - the weather for where you are, from [Open-Meteo](https://open-meteo.com):
   the request carries your position (rounded to about 1 km) and altitude, and no
@@ -258,8 +279,13 @@ app. Network use, when the phone is online:
   recording, your latest position (replaced each time, not a track), go to
   the app's Firebase database, where only that group's members can read
   them. Your position is removed when you stop recording or turn sharing off.
-  Leaving a group removes you from it;
-
+  If the phone cannot do that (it died, or had no signal), the app removes
+  it the next time it is opened, and friends' phones stop showing it, and
+  remove it, once it is three hours old. Leaving a group removes you from it;
+- with the Friends tab open, or a friend's position showing, the ski trails
+  and lifts for the area, from the Overpass service. The app asks by fixed
+  squares of about 7 km, never by a box around a person, so the request
+  says which square, not where in it anybody is;
 - map tiles for the area on screen: satellite imagery from the USGS, the
   topographic map from OpenTopoMap, the street map from OpenStreetMap, and
   terrain heights from the AWS open data elevation tiles;

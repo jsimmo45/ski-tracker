@@ -258,6 +258,10 @@
       photoUrl: function (id, kind) { return 'https://appassets.androidplatform.net/photo/' + encodeURIComponent(id) + '/' + kind; },
       openPhoto: function (id) { A.openPhoto(String(id)); },
       shareText: function (text) { A.shareText(text); },
+      backupAll: function () { A.backupAll(); },
+      restoreBackup: function () { A.restoreBackup(); },
+      readCache: function (name) { return A.readCache(name); },
+      writeCache: function (name, text) { A.writeCache(name, text); },
       lastLocation: function () { var s = A.lastLocation(); return s ? JSON.parse(s) : null; },
       friendsInfo: function () { return JSON.parse(A.friendsInfo()); },
       friendsSave: function (state) { A.friendsSave(JSON.stringify(state)); },
@@ -359,6 +363,17 @@
       },
       openPhoto: function () { toast('Photos open in the gallery from the Android app.'); },
       shareText: function (text) { window.__lastShareText = text; toast('Shared'); },
+      // Backups have nowhere to go in a browser; the answers stand in for the phone's.
+      backupAll: function () {
+        var n = Object.keys(tracks).length;
+        setTimeout(function () { window.onNativeEvent(window.__backupAnswer || { type: 'backup', ok: true, days: n }); }, 40);
+      },
+      restoreBackup: function () {
+        var n = Object.keys(tracks).length;
+        setTimeout(function () { window.onNativeEvent(window.__restoreAnswer || { type: 'restore', ok: true, added: 0, present: n, damaged: 0 }); }, 40);
+      },
+      readCache: function (name) { return (window.__pageCache && window.__pageCache[name]) || ''; },
+      writeCache: function (name, text) { (window.__pageCache || (window.__pageCache = {}))[name] = text; },
       // Location and friends: window.__here ({lat, lon, alt}) and window.__fakeFirebase stand in for the phone.
       lastLocation: function () { return window.__here || null; },
       friendsInfo: function () {
@@ -391,7 +406,8 @@
     days: [],               // track metadata, newest first
     season: null,           // starting year of the season shown on Days
     day: null,              // the day open in detail
-    busy: ''                // progress text for imports and background work
+    busy: '',               // progress text for imports and background work
+    transfer: ''            // progress text while a backup or restore runs
   };
   window.DEBUG_STATE = S;
 
@@ -744,8 +760,12 @@
       var m = findMeta(ended);
       if (m) { delete m.summary; delete m.trails; }
       ensureSummaries().then(function () { S.live.mode = ''; if (S.view === 'days') renderDays(); });
+      // The recorder takes this phone's position off friends' maps as it
+      // stops; make sure of it a little later, in case it could not.
+      setTimeout(function () { frClearOwn(true); }, 20000);
     }
     S.ticks = (S.ticks || 0) + 1;
+    if (S.ticks % 30 === 3) frClearOwn();
     if (S.view === 'friends' && S.ticks % 5 === 0) renderFriendPeople();
     if (S.view !== 'record') return;
     renderAlerts(st);
@@ -1133,6 +1153,7 @@
       meta.summary = E.summarize(res);
       try { Bridge.writeMeta(id, meta); } catch (e) { console.warn('writeMeta failed', e); }
     }
+    console.info('day opened ' + fixes.length + ' fixes, ' + res.totals.runs + ' runs');
     show('day');
     renderDay();
     loadDayTrails(true);
@@ -1151,12 +1172,14 @@
       D.liftNames = TR.matchLifts(D.result, got.lifts || []);
       D.trailStats = TR.trailStats(D.result, D.matches);
       D.trailCount = got.trails.length;
+      D.trailList = got.trails;
+      D.liftList = got.lifts || [];
       D.trailsState = 'ready';
       renderTrailBlock();
       renderTrailStats();
       renderSegTable();
       redrawDayChart();
-      if (Map3.map) Map3.refreshTrack();
+      if (Map3.map) { Map3.refreshTrack(); Map3.setTrails(); }
     };
     // A stored copy shows at once. One stored before lifts were looked up
     // is then refreshed in the background, so the lifts get their names
@@ -1474,6 +1497,7 @@
         '<select id="map-base" aria-label="Background">' + Object.keys(BASES).map(function (k) { return '<option value="' + k + '">' + BASES[k].label + '</option>'; }).join('') + '</select>' +
         '<button type="button" class="btn" data-act="map-replay" id="btn-replay">Replay</button>' +
         '<button type="button" class="btn" data-act="replay-rate" id="btn-rate" aria-label="Replay speed">' + replayRate() + '×</button>' +
+        '<button type="button" class="btn" data-act="map-trails" id="btn-trails" aria-pressed="' + Settings.get('map.trails', true) + '" hidden>Trails</button>' +
         '<button type="button" class="btn" data-act="map-photos" id="btn-photos" aria-pressed="' + Settings.get('map.photos', true) + '" hidden>Photos</button>' +
       '</div></div>';
   }
@@ -1572,6 +1596,8 @@
         sel: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         dot: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } }
       };
+      var overlay = TrailLayer.sources();
+      Object.keys(overlay).forEach(function (k) { sources[k] = overlay[k]; });
       var layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#e9eef2' } }];
       Object.keys(BASES).forEach(function (k) {
         sources['base-' + k] = { type: 'raster', tiles: BASES[k].tiles, tileSize: 256, maxzoom: BASES[k].maxzoom, attribution: BASES[k].attribution };
@@ -1579,8 +1605,12 @@
       });
       var speedColour = ['interpolate', ['linear'], ['get', 'v']];
       SPEED_STOPS.forEach(function (s) { speedColour.push(s[0], s[1]); });
+      layers.push({ id: 'hillshade', type: 'hillshade', source: 'hill', layout: { visibility: base === 'street' ? 'visible' : 'none' }, paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#3d4f66' } });
+      // The resort's trail map goes under the day's own track, except its
+      // name labels, which go over it so that the track does not strike them out.
+      var trailLayers = TrailLayer.layers(Settings.get('map.trails', true), true), trailLabels = trailLayers.pop();
+      trailLayers.forEach(function (l) { layers.push(l); });
       layers.push(
-        { id: 'hillshade', type: 'hillshade', source: 'hill', layout: { visibility: base === 'street' ? 'visible' : 'none' }, paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#3d4f66' } },
         { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffb000', 'line-width': 11, 'line-opacity': 0.85 } },
         { id: 'idle', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'idle'], paint: { 'line-color': '#7d8fa3', 'line-width': 1.6, 'line-opacity': 0.8 } },
         { id: 'drive', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'drive'], paint: { 'line-color': '#7d8fa3', 'line-width': 2, 'line-dasharray': [1, 2] } },
@@ -1591,6 +1621,7 @@
         { id: 'off', type: 'line', source: 'off', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': OFF_PISTE_COLOUR, 'line-width': 10, 'line-opacity': 0.95 } },
         { id: 'run', type: 'line', source: 'track', filter: ['==', ['get', 'kind'], 'run'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['coalesce', ['get', 'col'], '#1f62e0'], 'line-width': 3.4 } },
         { id: 'speed', type: 'line', source: 'speed', layout: { 'line-cap': 'round', 'line-join': 'round', visibility: 'none' }, paint: { 'line-color': speedColour, 'line-width': 3.6 } },
+        trailLabels,
         { id: 'hit', type: 'line', source: 'track', filter: ['in', ['get', 'kind'], ['literal', ['run', 'lift']]], paint: { 'line-color': '#000000', 'line-width': 22, 'line-opacity': 0 } },
         { id: 'dot', type: 'circle', source: 'dot', paint: { 'circle-radius': 7, 'circle-color': '#ffffff', 'circle-stroke-color': COLORS.ink, 'circle-stroke-width': 2.5 } }
       );
@@ -1604,6 +1635,25 @@
       this.map.getSource('speed').setData(d.speed);
       this.map.getSource('off').setData(d.off);
       this.legend();
+    },
+
+    /**
+     * Keep the map's credit line clear of the bottom bar, which is one row
+     * of buttons or two depending on the screen and on which buttons show.
+     */
+    fitBar: function () {
+      var wrap = $('mapwrap'), bar = wrap && wrap.querySelector('.map-bar.bottom');
+      if (wrap && bar && bar.offsetHeight) wrap.style.setProperty('--map-bar-h', bar.offsetHeight + 'px');
+    },
+
+    /** Draw (or redraw) the trail map under the track, from the day's trail data. */
+    setTrails: function () {
+      var D = S.day, on = Settings.get('map.trails', true), btn = $('btn-trails');
+      if (btn) { btn.hidden = !(D && D.trailList && D.trailList.length); btn.setAttribute('aria-pressed', String(on)); }
+      this.fitBar();
+      if (!this.map || !D) return;
+      TrailLayer.set(this.map, D.trailList || [], D.liftList || []);
+      TrailLayer.show(this.map, on);
     },
 
     setColour: function (mode) {
@@ -1730,6 +1780,7 @@
       var btn = $('btn-photos');
       var list = D && D.photos ? D.photos : [];
       if (btn) { btn.hidden = !list.length; btn.setAttribute('aria-pressed', String(Settings.get('map.photos', true))); }
+      this.fitBar();
       if (!m || !list.length || !Settings.get('map.photos', true) || !window.maplibregl) return;
       var self = this;
       this.pinsLoaded = 0;
@@ -1828,6 +1879,7 @@
       Map3.setBase(base);
       Map3.setColour(Settings.get('map.colour', 'type'));
       Map3.set3D(false, false, false);
+      Map3.setTrails();
       Map3.setPhotos();
       if (S.day && S.day.selected >= 0) Map3.highlight();
     });
@@ -1849,6 +1901,7 @@
     if (!full) stopReplay();
     setTimeout(function () {
       m.resize();
+      Map3.fitBar();
       Map3.set3D(full && Settings.get('map.3d', false), false, false);
     }, 40);
   }
@@ -2338,6 +2391,13 @@
       Settings.set('map.photos', !Settings.get('map.photos', true));
       return Map3.setPhotos();
     }
+    if (act === 'map-trails') {
+      Settings.set('map.trails', !Settings.get('map.trails', true));
+      TrailLayer.show(Map3.map, Settings.get('map.trails', true));
+      var tb = $('btn-trails');
+      if (tb) tb.setAttribute('aria-pressed', String(Settings.get('map.trails', true)));
+      return;
+    }
     if (act === 'kml') return exportKml();
     var base = 'ski-' + wall(startSeconds(D.meta), offsetOf(D.meta)).toISOString().substring(0, 10);
     if (act === 'gpx') {
@@ -2390,11 +2450,61 @@
         row('Barometer', st.hasBarometer, 'Present', 'Not found', '', '') +
         '<p class="note" style="margin-top:10px">With a barometer, vertical comes from air pressure, which is far steadier than GPS altitude.</p></section>';
     }
+    var last = Settings.get('backup.last', null);
+    html += '<section class="block"><h2>Your days</h2>' +
+      '<p class="note">' + (S.days.length === 1 ? '1 day' : nf0.format(S.days.length) + ' days') + ' on this phone. ' +
+        'A backup is one file holding all of them, to keep somewhere safe or to move to a new phone. Restoring adds the days this phone does not have and changes nothing else.</p>' +
+      '<div class="btn-row" style="margin-top:12px"><button type="button" class="btn" data-backup="save"' + (S.days.length && !S.transfer ? '' : ' disabled') + '>Back up all days</button>' +
+        '<button type="button" class="btn" data-backup="restore"' + (S.transfer ? ' disabled' : '') + '>Restore a backup</button></div>' +
+      '<p class="note" id="backup-status" role="status" style="margin-top:10px">' +
+        esc(S.transfer || (last && ok(last.t) ? 'Last backup: ' + dateShort(last.t / 1000, deviceOffset()) + ' (' + (last.days === 1 ? '1 day' : nf0.format(last.days) + ' days') + ').' : 'No backup made from this phone yet.')) +
+      '</p></section>';
     html += '<section class="block"><h2>About</h2><p class="note">Ski Tracker ' + esc(info.version || '') +
       '. Runs, lifts and statistics are worked out on this phone from the recorded fixes, and your tracks are never sent anywhere by the app. ' +
       'When the phone is online the app downloads map tiles and terrain for the area on screen, and, once per day of skiing, ' +
-      'the OpenStreetMap ski trails around your runs to rate them. Android may include your days in your Google account backup.</p></section>';
+      'the OpenStreetMap ski trails around your runs to rate them. With the Friends tab open, or a friend sharing their position, it also downloads the ski trails for the 7 km square you or they are in. Android may include your days in your Google account backup, ' +
+      'but only while they fit in 25 MB, roughly 80 recorded days; a backup file made above has no limit.</p></section>';
     $('settings-body').innerHTML = html;
+  }
+
+  // ------------------------------------------------------------------ backup and restore
+
+  /** Start a backup of every day, or a restore; the phone asks where, does the work and answers with an event. */
+  function startTransfer(kind) {
+    if (S.transfer) return;
+    S.transfer = kind === 'save' ? 'Choose where to keep the backup…' : 'Choose the backup file…';
+    renderSettings();
+    try {
+      if (kind === 'save') Bridge.backupAll(); else Bridge.restoreBackup();
+    } catch (e) {
+      console.warn('backup bridge failed', e);
+      S.transfer = '';
+      renderSettings();
+      toast('This copy of the app cannot make backups.');
+    }
+  }
+
+  /** The phone finished (or gave up on) a backup or restore. */
+  function transferDone(ev) {
+    S.transfer = '';
+    var days = function (n) { return n === 1 ? '1 day' : nf0.format(n) + ' days'; };
+    if (ev.type === 'backup') {
+      if (ev.ok) {
+        Settings.set('backup.last', { t: Date.now(), days: ev.days });
+        toast('Backed up ' + days(ev.days));
+      } else if (!ev.cancelled) toast(ev.error || 'The backup could not be made.');
+    } else if (ev.ok) {
+      var text = ev.added ? 'Added ' + days(ev.added) + (ev.present ? '; ' + days(ev.present) + ' already here' : '')
+        : ev.present ? 'Nothing to add: this phone already has ' + (ev.present === 1 ? 'that day' : 'all ' + nf0.format(ev.present) + ' of those days') : 'That backup holds no days';
+      if (ev.damaged) text += '. ' + days(ev.damaged) + ' could not be read';
+      toast(text);
+      if (ev.added) {
+        refreshDays();
+        ensureSummaries().then(function () { if (S.view === 'days') renderDays(); });
+      }
+    } else if (!ev.cancelled) toast(ev.error || 'That file could not be read as a backup.');
+    if (S.view === 'settings') renderSettings();
+    if (S.view === 'days') renderDays();
   }
 
   // ------------------------------------------------------------------ weather
@@ -2498,6 +2608,312 @@
         (stale ? ' (old: no connection since)' : '') + '. Weather data by <a href="https://open-meteo.com/" rel="noopener">Open-Meteo.com</a>.</p>';
   }
 
+  // ------------------------------------------------------------------ trail map overlay
+
+  /**
+   * The resort's trail map, drawn over any of the app's maps: every mapped
+   * trail in its sign colour, lifts as dark lines with their stations, and
+   * name labels. It comes from the same OpenStreetMap data that rates the
+   * runs, so once that is on the phone the overlay needs no network, and
+   * shows on a blank background when the map tiles cannot load.
+   *
+   * Labels are small pictures drawn here (a sign, the name) and placed by
+   * the map as icons, which hides the ones that would overlap. Map text
+   * proper would need a set of font files for the map; this needs none and
+   * uses the app's own typeface.
+   */
+  var TrailLayer = {
+    /** Ids of this overlay's layers, bottom to top. */
+    IDS: ['tm-areas', 'tm-lines-case', 'tm-lines', 'tm-lifts-case', 'tm-lifts', 'tm-stations', 'tm-labels'],
+    UNRATED: '#66788c',
+    MAX_LABELS: 300,
+
+    /** Empty sources for a style; filled later by set(). */
+    sources: function () {
+      var empty = function (attribution) {
+        var src = { type: 'geojson', data: { type: 'FeatureCollection', features: [] } };
+        if (attribution) src.attribution = attribution;
+        return src;
+      };
+      return {
+        'tm-lines': empty('Trails: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'),
+        'tm-areas': empty(), 'tm-lifts': empty(), 'tm-stations': empty(), 'tm-labels': empty()
+      };
+    },
+
+    /**
+     * The overlay's layers, for a style.
+     *
+     * @param {boolean} visible whether they start shown
+     * @param {boolean} quiet thinner and fainter, for a map whose subject is
+     *   something drawn over the trails (a day's own track)
+     */
+    layers: function (visible, quiet) {
+      var vis = visible ? 'visible' : 'none', k = quiet ? 0.8 : 1;
+      var w = function (lo, hi) { return ['interpolate', ['linear'], ['zoom'], 11, lo * k, 15, hi * k, 18, hi * k * 1.6]; };
+      return [
+        { id: 'tm-areas', type: 'fill', source: 'tm-areas', layout: { visibility: vis }, paint: { 'fill-color': ['get', 'col'], 'fill-opacity': quiet ? 0.14 : 0.2 } },
+        { id: 'tm-lines-case', type: 'line', source: 'tm-lines', layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': w(2.2, 4.6), 'line-opacity': 0.75 } },
+        { id: 'tm-lines', type: 'line', source: 'tm-lines', layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': w(1.1, 2.4), 'line-opacity': quiet ? 0.85 : 1 } },
+        { id: 'tm-lifts-case', type: 'line', source: 'tm-lifts', layout: { visibility: vis }, paint: { 'line-color': '#ffffff', 'line-width': w(2.4, 4), 'line-opacity': 0.8 } },
+        { id: 'tm-lifts', type: 'line', source: 'tm-lifts', layout: { visibility: vis }, paint: { 'line-color': COLORS.ink, 'line-width': w(1, 1.8) } },
+        { id: 'tm-stations', type: 'circle', source: 'tm-stations', minzoom: 12, layout: { visibility: vis }, paint: { 'circle-radius': w(2, 3.6), 'circle-color': COLORS.ink, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.2 } },
+        { id: 'tm-labels', type: 'symbol', source: 'tm-labels', minzoom: 12.3, layout: {
+          visibility: vis, 'icon-image': ['get', 'img'], 'icon-padding': 3, 'symbol-sort-key': ['get', 'rank'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 12.3, 0.82, 15, 1]
+        } }
+      ];
+    },
+
+    /** Length of a line of [lat, lon] in metres, and the point half-way along it. */
+    measure: function (c) {
+      var len = 0, parts = [], i;
+      for (i = 1; i < c.length; i++) { var d = E.haversine(c[i - 1][0], c[i - 1][1], c[i][0], c[i][1]); parts.push(d); len += d; }
+      var half = len / 2, mid = c[0];
+      for (i = 1; i < c.length; i++) {
+        if (half <= parts[i - 1] || i === c.length - 1) {
+          var f = parts[i - 1] > 0 ? Math.min(1, half / parts[i - 1]) : 0;
+          mid = [c[i - 1][0] + (c[i][0] - c[i - 1][0]) * f, c[i - 1][1] + (c[i][1] - c[i - 1][1]) * f];
+          break;
+        }
+        half -= parts[i - 1];
+      }
+      return { metres: len, mid: mid };
+    },
+
+    /**
+     * Map data for an area's trails and lifts.
+     *
+     * A trail is usually mapped in several pieces with the same name; it is
+     * labelled once, at the middle of its longest piece, and the labels are
+     * ranked longest trail first, so that when the map has no room for all
+     * of them the main trails keep theirs.
+     *
+     * @param {Array<Object>} trails trails.js parseOverpass() output
+     * @param {Array<Object>} lifts trails.js parseLifts() output
+     * @returns {{lines: Object, areas: Object, lifts: Object, stations: Object, labels: Object, images: Array<{id: string, text: string, level: ?string, lift: boolean}>}}
+     */
+    data: function (trails, lifts) {
+      var self = this, fc = function (features) { return { type: 'FeatureCollection', features: features }; };
+      var lonLat = function (c) { return c.map(function (p) { return [p[1], p[0]]; }); };
+      var lines = [], areas = [], liftLines = [], stations = [], named = {};
+      (trails || []).forEach(function (t) {
+        if (!t || !t.c || t.c.length < 2) return;
+        var col = LEVEL_COLOUR[t.level] || self.UNRATED;
+        var m = self.measure(t.c);
+        if (t.area) {
+          areas.push({ type: 'Feature', properties: { col: col }, geometry: { type: 'Polygon', coordinates: [lonLat(t.c)] } });
+          var la = 0, lo = 0;
+          t.c.forEach(function (p) { la += p[0]; lo += p[1]; });
+          m.mid = [la / t.c.length, lo / t.c.length];
+        } else {
+          lines.push({ type: 'Feature', properties: { col: col }, geometry: { type: 'LineString', coordinates: lonLat(t.c) } });
+        }
+        if (!t.name) return;
+        var key = 't|' + (t.level || '') + '|' + t.name, g = named[key] || (named[key] = { text: t.name, level: t.level || null, lift: false, total: 0, best: 0, mid: m.mid });
+        g.total += m.metres;
+        if (m.metres > g.best) { g.best = m.metres; g.mid = m.mid; }
+      });
+      (lifts || []).forEach(function (l) {
+        if (!l || !l.c || l.c.length < 2) return;
+        liftLines.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: lonLat(l.c) } });
+        [l.c[0], l.c[l.c.length - 1]].forEach(function (p) { stations.push({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p[1], p[0]] } }); });
+        if (!l.name) return;
+        var m = self.measure(l.c), key = 'l|' + l.name, g = named[key] || (named[key] = { text: TR.liftLabel(l.name), level: null, lift: true, total: 0, best: 0, mid: m.mid });
+        g.total += m.metres;
+        if (m.metres > g.best) { g.best = m.metres; g.mid = m.mid; }
+      });
+      var groups = Object.keys(named).map(function (k) { return named[k]; }).sort(function (a, b) { return b.total - a.total; }).slice(0, this.MAX_LABELS);
+      var images = [], labels = groups.map(function (g, i) {
+        var id = 'tm:' + (g.lift ? 'l' : 't') + ':' + (g.level || '') + ':' + g.text;
+        images.push({ id: id, text: g.text, level: g.level, lift: g.lift });
+        return { type: 'Feature', properties: { img: id, rank: i }, geometry: { type: 'Point', coordinates: [g.mid[1], g.mid[0]] } };
+      });
+      return { lines: fc(lines), areas: fc(areas), lifts: fc(liftLines), stations: fc(stations), labels: fc(labels), images: images };
+    },
+
+    /**
+     * A label as a picture: a white plate with the trail's sign and name,
+     * or a dark plate with a lift's name. Twice the size it is shown at, so
+     * it is sharp on dense screens.
+     */
+    labelImage: function (text, level, lift) {
+      var R = 2, H = 20 * R, PAD = 7 * R, r = 4.6 * R;
+      var name = text.length > 28 ? text.substring(0, 27).trim() + '…' : text;
+      var font = '620 ' + (12 * R) + 'px Archivo, system-ui, sans-serif';
+      var c = document.createElement('canvas'), ctx = c.getContext('2d');
+      ctx.font = font;
+      var signW = lift || !level ? 0 : (level === 'double' ? r * 3.9 : r * 2.2) + 4 * R;
+      c.width = Math.ceil(ctx.measureText(name).width + signW + PAD * 2);
+      c.height = H;
+      ctx = c.getContext('2d');
+      var x = 1, y = 1, w = c.width - 2, h = H - 2, rad = 5 * R;
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y); ctx.arcTo(x + w, y, x + w, y + h, rad); ctx.arcTo(x + w, y + h, x, y + h, rad);
+      ctx.arcTo(x, y + h, x, y, rad); ctx.arcTo(x, y, x + w, y, rad); ctx.closePath();
+      ctx.fillStyle = lift ? 'rgba(18, 35, 59, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+      ctx.fill();
+      ctx.lineWidth = R;
+      ctx.strokeStyle = lift ? 'rgba(255, 255, 255, 0.85)' : (LEVEL_COLOUR[level] || this.UNRATED);
+      ctx.stroke();
+      if (signW) drawSign(ctx, level, PAD + (signW - 4 * R) / 2, H / 2, r);
+      ctx.font = font;
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = lift ? '#ffffff' : COLORS.ink;
+      ctx.fillText(name, PAD + signW, H / 2 + R * 0.5);
+      return ctx.getImageData(0, 0, c.width, c.height);
+    },
+
+    /**
+     * Put an area's trail map on a map whose style has loaded, replacing
+     * whatever trail map it showed.
+     */
+    set: function (map, trails, lifts) {
+      if (!map || !map.getSource || !map.getSource('tm-lines')) return;
+      var self = this, d = this.data(trails, lifts);
+      map.getSource('tm-lines').setData(d.lines);
+      map.getSource('tm-areas').setData(d.areas);
+      map.getSource('tm-lifts').setData(d.lifts);
+      map.getSource('tm-stations').setData(d.stations);
+      // The label pictures use the app's typeface, which has to be loaded before a canvas can draw with it.
+      var ready = document.fonts && document.fonts.load ? document.fonts.load('620 24px Archivo').catch(function () { return null; }) : Promise.resolve();
+      ready.then(function () {
+        if (!map.getSource || !map.style || !map.getSource('tm-labels')) return;   // the map was closed meanwhile
+        var keep = {};
+        d.images.forEach(function (im) {
+          keep[im.id] = true;
+          if (map.hasImage(im.id)) return;
+          try { map.addImage(im.id, self.labelImage(im.text, im.level, im.lift), { pixelRatio: 2 }); } catch (e) { console.warn('trail label', e && e.message); }
+        });
+        (map.__tmImages || []).forEach(function (id) { if (!keep[id] && map.hasImage(id)) map.removeImage(id); });
+        map.__tmImages = Object.keys(keep);
+        map.getSource('tm-labels').setData(d.labels);
+      });
+    },
+
+    /** Show or hide the overlay. */
+    show: function (map, on) {
+      if (!map || !map.getLayer) return;
+      this.IDS.forEach(function (id) { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); });
+    }
+  };
+  window.DEBUG_TRAILS = TrailLayer;
+
+  // ------------------------------------------------------------------ trail maps of areas
+
+  /**
+   * Trail maps for places the user is not looking at a day of: where they
+   * are now, and where their friends are. Used to draw the trail map on
+   * the Friends map and to say which trail or lift a friend is on.
+   *
+   * The world is cut into fixed cells of about 7 km, and the trail map is
+   * fetched and kept one cell at a time, for the cells people are actually
+   * in. Asking by cell, never by a box around someone, means the trail
+   * server learns only that the app wants a certain 7 km square, not where
+   * in it anybody is. Cells are kept on the phone (Bridge.readCache) for
+   * 30 days, the newest dozen of them, so a resort looked at once (in the
+   * lodge, say) works later on the hill with no signal.
+   */
+  var Areas = {
+    CELL_LAT: 0.06, CELL_LON: 0.08, PAD: 0.01,
+    MAX_AGE: 30 * 24 * 60 * 60 * 1000, RETRY: 5 * 60 * 1000,
+    mem: {},          // cell name -> {v, bbox, fetchedAt, trails, lifts}, or false when the phone has none
+    locators: {},     // cell name -> TR.locator() for it
+    failedAt: {},     // cell name -> when its download last failed
+    busy: false,
+
+    /** The cell holding a point: its cache name and the box to fetch for it (the cell plus a margin). */
+    cell: function (lat, lon) {
+      var iy = Math.floor(lat / this.CELL_LAT), ix = Math.floor(lon / this.CELL_LON);
+      return {
+        name: 'area-' + (iy < 0 ? 's' : 'n') + Math.abs(iy) + '-' + (ix < 0 ? 'w' : 'e') + Math.abs(ix),
+        bbox: { s: iy * this.CELL_LAT - this.PAD, w: ix * this.CELL_LON - this.PAD, n: (iy + 1) * this.CELL_LAT + this.PAD, e: (ix + 1) * this.CELL_LON + this.PAD }
+      };
+    },
+
+    /** The stored trail map of a cell, or null if the phone has none. */
+    get: function (name) {
+      if (this.mem[name] === undefined) {
+        var data = null;
+        try {
+          var text = Bridge.readCache(name);
+          data = text ? JSON.parse(text) : null;
+          if (!data || data.v !== 1 || !Array.isArray(data.trails) || !Array.isArray(data.lifts)) data = null;
+        } catch (e) { console.warn('stored area unreadable', name); data = null; }
+        this.mem[name] = data || false;
+      }
+      return this.mem[name] || null;
+    },
+
+    /** What is at a point on the trail map (see TR.locator), or null if unknown or nothing. */
+    locate: function (lat, lon, climb) {
+      if (!ok(lat) || !ok(lon)) return null;
+      var c = this.cell(lat, lon), data = this.get(c.name);
+      if (!data) return null;
+      var key = c.name + '@' + data.fetchedAt;
+      if (!this.locators[key]) {
+        if (Object.keys(this.locators).length >= 4) this.locators = {};   // a handful at most: each holds a copy of its trails
+        this.locators[key] = TR.locator(data.trails, data.lifts);
+      }
+      return this.locators[key](lat, lon, ok(climb) ? climb : null);
+    },
+
+    /** Trails and lifts of every stored cell that holds one of the points, pieces shared by two cells once. */
+    around: function (points) {
+      var self = this, seenCell = {}, seen = {}, trails = [], lifts = [];
+      points.forEach(function (p) {
+        if (!p || !ok(p.lat) || !ok(p.lon)) return;
+        var c = self.cell(p.lat, p.lon);
+        if (seenCell[c.name]) return;
+        seenCell[c.name] = true;
+        var data = self.get(c.name);
+        if (!data) return;
+        data.trails.forEach(function (t) { if (!seen['t' + t.id]) { seen['t' + t.id] = true; trails.push(t); } });
+        data.lifts.forEach(function (l) { if (!seen['l' + l.id]) { seen['l' + l.id] = true; lifts.push(l); } });
+      });
+      return { trails: trails, lifts: lifts, key: Object.keys(seenCell).sort().map(function (n) { var d = self.get(n); return n + '@' + (d ? d.fetchedAt : 0); }).join(',') };
+    },
+
+    /**
+     * Make sure the phone has the trail map for each point's cell: fetch
+     * the first one that is missing, or older than MAX_AGE, in the
+     * background. One download at a time; a cell that failed waits RETRY
+     * before another try; nothing is tried while the phone says it is
+     * offline (a stale cell goes on being used).
+     *
+     * @param {Array<{lat: number, lon: number}>} points
+     * @param {function()} [changed] called when a cell arrives
+     */
+    ensure: function (points, changed) {
+      var self = this;
+      if (this.busy || navigator.onLine === false) return;
+      var want = null, now = Date.now();
+      points.some(function (p) {
+        if (!p || !ok(p.lat) || !ok(p.lon)) return false;
+        var c = self.cell(p.lat, p.lon), data = self.get(c.name);
+        if (data && now - data.fetchedAt < self.MAX_AGE) return false;
+        if (self.failedAt[c.name] && now - self.failedAt[c.name] < self.RETRY) return false;
+        want = c;
+        return true;
+      });
+      if (!want) return;
+      this.busy = true;
+      downloadTrails(want.bbox).then(function (got) {
+        var data = { v: 1, bbox: want.bbox, fetchedAt: Date.now(), trails: got.trails, lifts: got.lifts };
+        self.mem[want.name] = data;
+        try { Bridge.writeCache(want.name, JSON.stringify(data)); } catch (e) { console.warn('could not store area', e); }
+        console.info('area stored ' + want.name + ' (' + got.trails.length + ' trails, ' + got.lifts.length + ' lifts)');
+        self.busy = false;
+        if (changed) changed();
+      }).catch(function (e) {
+        self.failedAt[want.name] = Date.now();
+        self.busy = false;
+        console.warn('area lookup failed', want.name, e && e.message);
+      });
+    }
+  };
+  window.DEBUG_AREAS = Areas;
+
   // ------------------------------------------------------------------ friends
 
   /**
@@ -2516,7 +2932,12 @@
    */
   var FR = {
     info: null, active: null, data: {}, streams: {}, token: null, uid: null, exp: 0,
-    waiting: {}, seq: 0, map: null, markers: {}, myMarker: null, fitted: false, busy: '', error: ''
+    waiting: {}, seq: 0, map: null, markers: {}, myMarker: null, fitted: false, busy: '', error: '',
+    expired: {},            // "group/uid/time" of old positions this phone has already tried to remove
+    motion: {},             // group -> uid -> {t, alt, climb}: how each member's position is changing
+    cleared: false,         // whether this phone's own leftover position has been removed since the app started
+    clearTriedAt: 0,
+    trailsKey: ''           // which stored cells the Friends map's trail overlay was last drawn from
   };
   window.DEBUG_FRIENDS = FR;
 
@@ -2604,6 +3025,7 @@
           if (!msg) return;
           var d = FR.data[gid];
           d[part] = SF.applyEvent(d[part], kind, msg.path, msg.data);
+          if (part === 'pos') frTrackPositions(gid);
           if (part === 'msgs') frNoteMessages(gid);
           frChanged(part);
         };
@@ -2632,6 +3054,18 @@
     FR.streams = {};
   }
 
+  /**
+   * Who a message is from. A message carries a name, but that is whatever
+   * its sender's phone wrote; the group's member list is the one each
+   * person can only set for themselves, so it is used when it has the
+   * sender (someone who has since left the group is shown by the message's
+   * own name).
+   */
+  function frNameOf(gid, m) {
+    var members = (FR.data[gid] || {}).members || {}, mem = members[m.from];
+    return (mem && typeof mem.name === 'string' && mem.name) || (typeof m.name === 'string' && m.name) || 'Someone';
+  }
+
   /** Count messages from others that arrived after the group was last looked at, and announce new ones. */
   function frNoteMessages(gid) {
     var list = SF.messageList(FR.data[gid].msgs), seen = Settings.get('friends.seen.' + gid, 0);
@@ -2640,7 +3074,7 @@
     if (looking && fresh.length) { Settings.set('friends.seen.' + gid, list[list.length - 1].t); fresh = []; }
     if (!looking && fresh.length && FR.lastAnnounced !== fresh[fresh.length - 1].id && FR.started) {
       var m = fresh[fresh.length - 1];
-      toast(m.name + ': ' + m.text);
+      toast(frNameOf(gid, m) + ': ' + m.text);
     }
     if (fresh.length) FR.lastAnnounced = fresh[fresh.length - 1].id;
     FR.started = true;
@@ -2649,14 +3083,22 @@
   }
 
   /** Something in the streams changed: redraw what shows it. */
-  var frRedrawTimer = 0;
+  var frRedrawTimer = 0, frDirty = {};
   function frChanged(part) {
+    // Several streams often change within a moment of each other (when a
+    // group is first opened, all three do): remember each, redraw once.
+    frDirty[part] = true;
     clearTimeout(frRedrawTimer);
     frRedrawTimer = setTimeout(function () {
+      var dirty = frDirty;
+      frDirty = {};
       if (S.view === 'friends') {
-        if (part === 'msgs') renderFriendMessages();
-        else if (part === 'pos') renderFriendPeople();
-        else renderFriends(true);
+        // The member list changes the header and everything under it; positions and messages only their own parts.
+        if (Object.keys(dirty).some(function (k) { return k !== 'pos' && k !== 'msgs'; })) renderFriends(true);
+        else {
+          if (dirty.msgs) renderFriendMessages();
+          if (dirty.pos) renderFriendPeople();
+        }
       }
       if (S.view === 'record') renderRecordFriends();
     }, 60);
@@ -2668,8 +3110,15 @@
     Object.keys(d.members || {}).forEach(function (uid) {
       var mem = d.members[uid] || {}, p = d.pos && d.pos[uid];
       var e = { uid: uid, name: mem.name || 'Someone', me: uid === FR.uid, colour: SF.colourFor(uid), pos: null };
-      if (p && ok(p.lat) && ok(p.lon) && ok(p.t)) {
+      if (p && ok(p.lat) && ok(p.lon) && ok(p.t) && now - p.t >= FR_EXPIRE_MS) {
+        // Left behind by a phone that died or lost its connection while
+        // sharing: too old to be where that person is. Not shown, and
+        // removed from the group for everyone.
+        frExpire(gid, uid, p.t);
+        e.old = true;
+      } else if (p && ok(p.lat) && ok(p.lon) && ok(p.t)) {
         e.pos = p; e.age = now - p.t; e.live = e.age < 10 * 60 * 1000;
+        e.place = e.me ? null : frPlace(gid, uid, p);
         if (here && !e.me) {
           e.dist = SF.distance(here.lat, here.lon, p.lat, p.lon);
           e.dir = SF.compass(SF.bearing(here.lat, here.lon, p.lat, p.lon));
@@ -2681,6 +3130,84 @@
     return out.sort(function (a, b) { return (a.me ? -1 : 0) - (b.me ? -1 : 0) || (a.dist || Infinity) - (b.dist || Infinity) || a.name.localeCompare(b.name); });
   }
 
+  /** A shared position this old is no longer shown, and any member's phone removes it. */
+  var FR_EXPIRE_MS = 3 * 60 * 60 * 1000;
+
+  /**
+   * Remove a position that has expired. A person's own is theirs to remove;
+   * someone else's can be removed by any member once it is this old (the
+   * database's rules allow exactly that). Tried once per position; a
+   * database still on the first version of the rules refuses, and the
+   * position is then only hidden.
+   */
+  function frExpire(gid, uid, t) {
+    var key = gid + '/' + uid + '/' + t;
+    if (FR.expired[key] || !FR.uid) return;
+    FR.expired[key] = true;
+    frRest('DELETE', '/groups/' + gid + '/pos/' + uid).catch(function (e) { console.info('expired position not removed', e && e.status); });
+  }
+
+  /**
+   * Take this phone's own position off every group's map when nothing is
+   * being recorded. The recorder removes it when a recording stops, but it
+   * cannot if the phone dies, loses its connection or Android ends the
+   * recorder; this catches up the next time the app is open. Once per
+   * start of the app, and again after a recording ends on its own.
+   */
+  function frClearOwn(force) {
+    if (force) FR.cleared = false;
+    if (FR.cleared || !FR.info || !FR.info.configured || !FR.info.groups.length) return;
+    if (!S.native || S.native.recording) return;
+    if (FR.clearTriedAt && Date.now() - FR.clearTriedAt < 5 * 60 * 1000) return;
+    FR.clearTriedAt = Date.now();
+    frAuth().then(function () {
+      if (S.native && S.native.recording) return null;   // started in the meantime: the recorder owns it now
+      return Promise.all(FR.info.groups.map(function (g) { return frRest('DELETE', '/groups/' + g.id + '/pos/' + FR.uid); }));
+    }).then(function (done) {
+      if (done) FR.cleared = true;
+    }).catch(function (e) { console.info('own position not cleared yet', e && e.message); });
+  }
+
+  /**
+   * Note how each member's position is changing, for telling a lift ride
+   * from a run: {climb} in m/s between the last two positions, or null
+   * when it cannot be known (no altitude, or the positions too far apart
+   * in time). A change of a few metres is GPS noise and counts as level.
+   */
+  function frTrackPositions(gid) {
+    var pos = (FR.data[gid] || {}).pos || {}, tr = FR.motion[gid] || (FR.motion[gid] = {});
+    Object.keys(pos).forEach(function (uid) {
+      var p = pos[uid], was = tr[uid];
+      if (!p || !ok(p.t)) return;
+      if (was && was.t === p.t) return;
+      var climb = null;
+      if (was && ok(was.alt) && ok(p.alt)) {
+        var dt = (p.t - was.t) / 1000, dz = p.alt - was.alt;
+        if (dt >= 5 && dt <= 120) climb = Math.abs(dz) < 6 ? 0 : dz / dt;
+      }
+      tr[uid] = { t: p.t, alt: p.alt, climb: climb };
+    });
+  }
+
+  /**
+   * Where on the trail map a member is: {html, text}, or null when the
+   * trail map for that spot is not on this phone (it is then fetched in
+   * the background) or nothing on it is near.
+   */
+  function frPlace(gid, uid, p) {
+    var where = Areas.locate(p.lat, p.lon, ((FR.motion[gid] || {})[uid] || {}).climb);
+    if (!where) return null;
+    if (where.kind === 'lift') {
+      var lift = TR.liftLabel(where.name);
+      var lt = where.riding ? (lift ? 'Riding ' + lift : 'Riding a lift') : (lift ? 'By the ' + lift : 'By a lift');
+      return { text: lt, html: esc(lt) };
+    }
+    var t = where.name ? 'On ' + where.name
+      : where.level === 'freeride' ? 'On a freeride route'
+      : where.level && LEVEL_NAME[where.level] ? 'On a ' + LEVEL_NAME[where.level].toLowerCase() + ' trail' : 'On a trail';
+    return { text: t, html: (where.name ? sign(where.level) : '') + esc(t) };
+  }
+
   /** "0.4 mi NE, 120 ft below, 2 min ago" for a member. */
   function frWhere(e) {
     var u = units();
@@ -2688,7 +3215,7 @@
       var g = (FR.info.groups || []).filter(function (x) { return x.id === FR.active; })[0];
       return g && g.share ? (S.native && S.native.recording ? 'Sharing your location' : 'Sharing turns on when you record') : 'Not sharing your location';
     }
-    if (!e.pos) return 'Not sharing location';
+    if (!e.pos) return e.old ? 'No recent location' : 'Not sharing location';
     var parts = [];
     if (ok(e.dist)) parts.push(shortDist(e.dist) + ' ' + e.dir);
     if (ok(e.dz) && Math.abs(e.dz) * u.vert >= 50) parts.push(vertNum(Math.abs(e.dz)) + ' ' + u.vertUnit + (e.dz > 0 ? ' above' : ' below'));
@@ -2771,7 +3298,8 @@
   function peopleHtml(people) {
     return people.map(function (e) {
       return '<li' + (e.pos && !e.live ? ' class="stale"' : '') + '><span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span>' +
-        '<span class="who"><b>' + esc(e.name) + (e.me ? ' (you)' : '') + '</b><span>' + esc(frWhere(e)) + '</span></span></li>';
+        '<span class="who"><b>' + esc(e.name) + (e.me ? ' (you)' : '') + '</b>' + (e.place ? '<span class="place">' + e.place.html + '</span>' : '') +
+        '<span>' + esc(frWhere(e)) + '</span></span></li>';
     }).join('');
   }
 
@@ -2799,7 +3327,7 @@
     if (!list.length) { box.innerHTML = '<p class="note">' + (d.msgs === null && FR.streams.msgs ? 'Loading…' : 'No messages yet. Tap one of the quick messages to send it.') + '</p>'; return; }
     box.innerHTML = list.map(function (m) {
       var mine = m.from === FR.uid;
-      return '<div class="msg' + (mine ? ' mine' : '') + '"><span class="from" style="color:' + SF.colourFor(m.from) + '">' + esc(mine ? 'You' : m.name || 'Someone') + '</span>' +
+      return '<div class="msg' + (mine ? ' mine' : '') + '"><span class="from" style="color:' + SF.colourFor(m.from) + '">' + esc(mine ? 'You' : frNameOf(gid, m)) + '</span>' +
         '<span class="text">' + esc(m.text) + '</span><span class="time">' + esc(clock(m.t / 1000, off)) + '</span></div>';
     }).join('');
     box.scrollTop = box.scrollHeight;
@@ -2813,9 +3341,11 @@
     if (!FR.info || !FR.info.configured || !FR.active) { box.hidden = true; return; }
     var others = frPeople().filter(function (e) { return !e.me && e.pos && e.live; });
     if (!others.length) { box.hidden = true; return; }
+    Areas.ensure(others.map(function (e) { return e.pos; }), function () { frChanged('pos'); });
     box.hidden = false;
     box.innerHTML = '<h2>Friends nearby</h2><ul class="fr-people compact">' + others.slice(0, 4).map(function (e) {
-      return '<li><span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span><span class="who"><b>' + esc(e.name) + '</b><span>' + esc(frWhere(e)) + '</span></span></li>';
+      return '<li><span class="dot" style="background:' + e.colour + '">' + esc(SF.initials(e.name)) + '</span><span class="who"><b>' + esc(e.name) + '</b>' +
+        (e.place ? '<span class="place">' + e.place.html + '</span>' : '') + '<span>' + esc(frWhere(e)) + '</span></span></li>';
     }).join('') + '</ul><button type="button" class="btn" data-tab="friends">Open Friends</button>';
   }
 
@@ -2828,6 +3358,9 @@
     var sources = {}, layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#e9eef2' } }];
     sources.base = { type: 'raster', tiles: BASES[base].tiles, tileSize: 256, maxzoom: BASES[base].maxzoom, attribution: BASES[base].attribution };
     layers.push({ id: 'base', type: 'raster', source: 'base' });
+    var overlay = TrailLayer.sources();
+    Object.keys(overlay).forEach(function (k) { sources[k] = overlay[k]; });
+    TrailLayer.layers(true, false).forEach(function (l) { layers.push(l); });
     try {
       FR.map = new window.maplibregl.Map({
         container: el, style: { version: 8, sources: sources, layers: layers },
@@ -2835,19 +3368,45 @@
         attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, fadeDuration: 0
       });
     } catch (e) { console.warn('friends map unavailable', e); el.parentNode.hidden = true; FR.map = null; return; }
-    FR.markers = {}; FR.myMarker = null; FR.fitted = false;
-    FR.map.on('load', updateFriendsMap);
+    FR.markers = {}; FR.myMarker = null; FR.fitted = false; FR.mapReady = false; FR.trailsKey = '';
+    var map = FR.map;
+    map.on('error', function (ev) { if (ev && ev.error) console.warn('friends map', ev.error.message || ev.error); });
+    map.on('load', function () {
+      if (FR.map !== map) return;
+      FR.mapReady = true;
+      updateFriendsMap();
+    });
   }
 
   function destroyFriendsMap() {
     if (FR.map) { try { FR.map.remove(); } catch (e) { /* gone */ } }
-    FR.map = null; FR.markers = {}; FR.myMarker = null; FR.fitted = false;
+    FR.map = null; FR.markers = {}; FR.myMarker = null; FR.fitted = false; FR.mapReady = false; FR.trailsKey = '';
+  }
+
+  /**
+   * Trail maps for where everyone on the Friends map is: fetch any that
+   * are missing, and draw the ones the phone has under the markers.
+   *
+   * @param {Array<Object>} people frPeople() output
+   */
+  function frAreas(people) {
+    var pts = [], here = hereNow();
+    if (here) pts.push(here);
+    people.forEach(function (e) { if (!e.me && e.pos) pts.push(e.pos); });
+    if (!pts.length) return;
+    Areas.ensure(pts, function () { frChanged('pos'); });
+    if (!FR.map || !FR.mapReady) return;
+    var a = Areas.around(pts);
+    if (a.key === FR.trailsKey) return;
+    FR.trailsKey = a.key;
+    TrailLayer.set(FR.map, a.trails, a.lifts);
   }
 
   function updateFriendsMap(fit) {
     var m = FR.map;
-    if (!m || !window.maplibregl) return;
     var people = frPeople(), seen = {}, pts = [], here = hereNow();
+    frAreas(people);   // also without a map: the list names friends' trails from the same data
+    if (!m || !window.maplibregl) return;
     people.forEach(function (e) {
       if (e.me || !e.pos) return;
       seen[e.uid] = true;
@@ -2985,6 +3544,7 @@
     frInfo();
     if (FR.info.configured && FR.active && !document.hidden) frConnect();
     if (document.hidden) frDisconnect();
+    else frClearOwn();
   }
 
   // ------------------------------------------------------------------ events
@@ -3001,6 +3561,7 @@
     }
     if (t.dataset.trailsort) return sortTrails(t.dataset.trailsort);
     if (t.dataset.fr) return friendsAction(t.dataset.fr);
+    if (t.dataset.backup) return startTransfer(t.dataset.backup);
     if (t.dataset.ping) return frSend(t.dataset.ping);
     if (t.dataset.trail !== undefined) return toggleTrail(t.dataset.trail);
     if (t.dataset.photo !== undefined) return openPhotoViewer(Number(t.dataset.photo));
@@ -3101,7 +3662,7 @@
   window.addEventListener('resize', function () {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
-      if (S.view === 'day') { redrawDayChart(); if (Map3.map) Map3.map.resize(); }
+      if (S.view === 'day') { redrawDayChart(); if (Map3.map) { Map3.map.resize(); Map3.fitBar(); } }
       if (S.view === 'record') tick();
     }, 120);
   });
@@ -3113,6 +3674,7 @@
     if (ev.type === 'message' && ev.text) toast(ev.text);
     if (ev.type === 'photos' && S.view === 'day' && S.day) loadPhotos(false, true);
     if (ev.type === 'friends-token') { frTokenEvent(ev); return; }
+    if (ev.type === 'backup' || ev.type === 'restore') { transferDone(ev); return; }
     if (ev.type === 'open' && ev.view === 'friends') {
       // A tapped message notification: show that group's messages.
       frInfo();

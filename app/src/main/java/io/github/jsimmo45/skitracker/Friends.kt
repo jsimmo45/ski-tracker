@@ -352,6 +352,16 @@ object Friends {
             step = "cannot send as someone else"
             if (request(ctx, "POST", "$g/msgs", b, JSONObject().put("from", a.uid).put("name", "A").put("text", "x").put("t", serverTime()).toString()).first == 200)
                 throw IllegalStateException(step)
+            // Which rules are in place? The current ones refuse extra fields
+            // and stale timestamps; the first version allowed both. For
+            // information only: either set passes the checks above.
+            try {
+                val extra = request(ctx, "PUT", "$g/pos/${b.uid}", b, JSONObject().put("lat", 1).put("lon", 1).put("t", serverTime()).put("junk", "x").toString())
+                val old = request(ctx, "PUT", "$g/pos/${b.uid}", b, JSONObject().put("lat", 1).put("lon", 1).put("t", 1000).toString())
+                Log.i(TAG, "friends rules: " + if (extra.first != 200 && old.first != 200) "current" else "OUT OF DATE (publish firebase/database.rules.json)")
+            } catch (e: Exception) {
+                Log.i(TAG, "friends rules: could not tell (${e.message})")
+            }
             step = "only the starter can delete the group"
             if (request(ctx, "DELETE", g, b).first == 200) throw IllegalStateException(step)
             expect(200, request(ctx, "DELETE", g, a))

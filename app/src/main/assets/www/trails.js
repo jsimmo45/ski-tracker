@@ -530,6 +530,80 @@
     return out;
   }
 
+  // ------------------------------------------------------------------ where is this point?
+
+  /** Words that already say a name is a lift's, so "lift" is not added after them. */
+  var LIFT_WORD = /\b(lift|express|chair|quad|triple|double|six|gondola|tram|cable ?car|t-?bar|j-?bar|poma|platter|tow|carpet|funicular|bahn|télé\w*|tele\w*)\b/i;
+
+  /**
+   * A lift's name as it reads in a sentence: "Ballhooter" becomes
+   * "Ballhooter lift", "Soaring Eagle Express" stays as it is.
+   */
+  function liftLabel(name) {
+    var n = String(name || '').trim();
+    if (!n) return '';
+    return LIFT_WORD.test(n) ? n : n + ' lift';
+  }
+
+  /**
+   * A function that says where a point is on the trail map: on which trail,
+   * or on or beside which lift. Built once for an area's trails and lifts,
+   * then asked for one point at a time (a friend's shared position).
+   *
+   * A position is one point, so on its own it cannot tell someone skiing
+   * under a lift from someone riding it. The caller passes how fast the
+   * point is climbing when it knows (from two positions a few seconds
+   * apart), which settles it: lifts go up, skiers go down. Without that, or
+   * standing still, the nearer of the two wins, and a lift is "by", not
+   * "riding".
+   *
+   * @param {Array<Object>} trails output of parseOverpass()
+   * @param {Array<Object>} lifts output of parseLifts()
+   * @param {Object} [opts] trailReach (m, default 40), liftReach (m, default 40),
+   *   climbing (m/s, default 0.4): at least this fast up counts as riding a
+   *   lift, this fast down as skiing
+   * @returns {function(number, number, ?number): ?{kind: string, name: string, level: ?string, riding: boolean, metres: number}}
+   *   called with lat, lon and the climb rate in m/s (null if unknown);
+   *   returns null when the point is near nothing on the map. kind is
+   *   'trail' or 'lift'; name may be '' for an unnamed one.
+   */
+  function locator(trails, lifts, opts) {
+    var o = opts || {};
+    var trailReach = o.trailReach || 40, liftReach = o.liftReach || 40, climbing = o.climbing || 0.4;
+    // Private copies: the indexes add fields, and the caller's lists may be shared with a day's matcher.
+    var ts = (trails || []).map(function (t) { return { name: t.name, level: t.level, area: t.area, c: t.c }; });
+    var ls = (lifts || []).map(function (l) { return { name: l.name, kind: l.kind, c: l.c }; });
+    var first = ts.length ? ts[0].c[0] : ls.length ? ls[0].c[0] : null;
+    if (!first) return function () { return null; };
+    var tix = buildIndex(ts, first[0], first[1], 60), lix = buildIndex(ls, first[0], first[1], 60);
+    ts.forEach(function (t) {
+      if (!t.area) return;
+      var bb = [Infinity, Infinity, -Infinity, -Infinity];
+      t._pts.forEach(function (p) { bb[0] = Math.min(bb[0], p[0]); bb[1] = Math.min(bb[1], p[1]); bb[2] = Math.max(bb[2], p[0]); bb[3] = Math.max(bb[3], p[1]); });
+      t._bb = bb;
+    });
+    /** The nearest of the things within reach, named ones first: {i, d} or null. */
+    var nearest = function (ix, list, p, reach) {
+      var near = nearby(ix, list, p[0], p[1], reach), best = null;
+      for (var k in near) {
+        var cand = { i: Number(k), d: near[k], named: !!list[k].name };
+        if (!best || (cand.named && !best.named) || (cand.named === best.named && cand.d < best.d)) best = cand;
+      }
+      return best;
+    };
+    return function (lat, lon, climb) {
+      if (!isFinite(lat) || !isFinite(lon)) return null;
+      var p = tix.proj(lat, lon);
+      var t = nearest(tix, ts, p, trailReach), l = nearest(lix, ls, p, liftReach);
+      if (!t && !l) return null;
+      var up = typeof climb === 'number' && isFinite(climb) && climb >= climbing;
+      var down = typeof climb === 'number' && isFinite(climb) && climb <= -climbing;
+      var lift = l && (up || !t || (!down && l.d < t.d));
+      if (lift) return { kind: 'lift', name: ls[l.i].name || '', level: null, riding: up, metres: l.d };
+      return { kind: 'trail', name: ts[t.i].name || '', level: ts[t.i].level || null, riding: false, metres: t.d };
+    };
+  }
+
   /**
    * Every named trail skied in a day, from the runs' routes: how many runs
    * used it, the top speed on it, and when it was first and last skied.
@@ -588,6 +662,8 @@
     parseLifts: parseLifts,
     matchRuns: matchRuns,
     matchLifts: matchLifts,
+    locator: locator,
+    liftLabel: liftLabel,
     trailStats: trailStats,
     tally: tally,
     addTally: addTally

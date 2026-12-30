@@ -11,6 +11,8 @@ import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -20,7 +22,7 @@ import java.util.concurrent.TimeUnit
  *
  *  - Sends this phone's position to each group the user shares it with, at
  *    most every [SEND_EVERY_MS], from the recorder's own fixes (no extra GPS
- *    use), and removes it when recording stops.
+ *    use), and removes it when recording stops (see [stop]).
  *  - Follows each group's new messages and shows a notification for any
  *    from someone else, unless the app is on screen (the page shows those).
  *
@@ -31,8 +33,8 @@ import java.util.concurrent.TimeUnit
 class FriendsLink(private val ctx: Context) {
 
     private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "ski-tracker-friends").apply { isDaemon = true } }
-    /** Group id to the thread following its messages; touched only on the [io] thread. */
-    private val followers = HashMap<String, Follower>()
+    /** Group id to the thread following its messages. Changed on the [io] thread; emptied by [stop] on its own. */
+    private val followers = ConcurrentHashMap<String, Follower>()
 
     private class Follower(val thread: Thread, val conn: AtomicReference<HttpURLConnection?>) {
         @Volatile var stopped = false
@@ -46,8 +48,9 @@ class FriendsLink(private val ctx: Context) {
     @Volatile private var lastFix: DoubleArray? = null   // lat, lon, alt (NaN if none)
     @Volatile private var lastFixAt = 0L                 // SystemClock.elapsedRealtime() of lastFix
     private var lastSentMs = 0L
-    private var uid: String? = null
-    private var shared = setOf<String>()
+    @Volatile private var uid: String? = null
+    /** Groups this phone's position is going to. Written on the [io] thread, read by [stop]'s. */
+    @Volatile private var shared = setOf<String>()
 
     fun start() {
         if (!Friends.configured(ctx)) return
@@ -62,20 +65,48 @@ class FriendsLink(private val ctx: Context) {
         lastFixAt = SystemClock.elapsedRealtime()
     }
 
-    /** Stop following and take this phone's position off the shared map. */
-    fun stop() {
+    /**
+     * Stop following and take this phone's position off the shared map, in
+     * the background. Returns at once, so stopping a recording never waits
+     * on the network (on a mountain it is often slow or absent).
+     *
+     * [done] is called exactly once, on another thread: when the position
+     * has been removed, or after [STOP_DEADLINE_MS] if the network has not
+     * answered by then. A position left behind that way is cleared the next
+     * time the app is opened, and friends' phones stop showing it once it
+     * is a few hours old.
+     */
+    fun stop(done: () -> Unit) {
         running = false
-        io.execute {
-            followers.values.forEach { it.end() }
-            followers.clear()
-            safely("remove position") { removePosition() }
+        val finished = AtomicBoolean(false)
+        val finish = { if (finished.compareAndSet(false, true)) done() }
+        daemon("ski-tracker-friends-stop") {
+            try {
+                // A position already on its way out (slowly, on a weak signal)
+                // gets a few seconds to finish, so that it cannot arrive
+                // after the removal and put the position back.
+                io.shutdownNow()
+                io.awaitTermination(IN_FLIGHT_WAIT_MS, TimeUnit.MILLISECONDS)
+                followers.values.forEach { it.end() }
+                followers.clear()
+                removePosition()
+            } catch (e: Exception) {
+                Log.w(TAG, "Friends: could not remove the shared position: ${e.message}")
+            }
+            finish()
         }
-        io.shutdown()
-        try {
-            io.awaitTermination(8, TimeUnit.SECONDS)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
+        daemon("ski-tracker-friends-deadline") {
+            try {
+                Thread.sleep(STOP_DEADLINE_MS)
+            } catch (e: InterruptedException) {
+                // fall through: finishing early is harmless
+            }
+            finish()
         }
+    }
+
+    private fun daemon(name: String, body: () -> Unit) {
+        Thread(body, name).apply { isDaemon = true }.start()
     }
 
     /** Re-read the groups and sharing choices; start or stop following groups to match. */
@@ -108,6 +139,7 @@ class FriendsLink(private val ctx: Context) {
         val body = JSONObject().put("lat", fix[0]).put("lon", fix[1]).put("t", Friends.serverTime())
         if (!fix[2].isNaN()) body.put("alt", Math.round(fix[2] * 10) / 10.0)
         shared.forEach { gid ->
+            if (!running) return   // stopping: nothing more goes out
             val (code, text) = Friends.request(ctx, "PUT", "/groups/$gid/pos/${a.uid}", a, body.toString())
             if (code != 200) Log.w(TAG, "Position not sent to a group: $code ${text.take(120)}")
         }
@@ -115,8 +147,10 @@ class FriendsLink(private val ctx: Context) {
     }
 
     private fun removePosition() {
+        val groups = shared
+        if (groups.isEmpty()) return   // nothing was shared: no reason to touch the network
         val a = Friends.auth(ctx, false) ?: return
-        shared.forEach { gid -> Friends.request(ctx, "DELETE", "/groups/$gid/pos/${a.uid}", a) }
+        groups.forEach { gid -> Friends.request(ctx, "DELETE", "/groups/$gid/pos/${a.uid}", a) }
     }
 
     /**
@@ -160,8 +194,33 @@ class FriendsLink(private val ctx: Context) {
 
     /** Notify about one message, unless it is this phone's own. */
     private fun announce(gid: String, groupName: String, m: JSONObject?) {
-        if (m == null || m.optString("from") == uid) return
-        notify(gid, groupName, m.optString("name", "A friend"), m.optString("text"))
+        if (m == null) return
+        val from = m.optString("from")
+        if (from.isEmpty() || from == uid) return
+        notify(gid, groupName, senderName(gid, from) ?: m.optString("name", "A friend"), m.optString("text").take(300))
+    }
+
+    /** Senders' names by "group/sender", as the group's member list has them. */
+    private val names = ConcurrentHashMap<String, String>()
+
+    /**
+     * The name a sender goes by in the group's member list, or null if it
+     * cannot be had. A message carries a name too, but that one is whatever
+     * its sender typed; the member list is the one each person can only set
+     * for themselves, so it is the one shown.
+     */
+    private fun senderName(gid: String, from: String): String? {
+        if (!SENDER.matches(from)) return null
+        names["$gid/$from"]?.let { return it }
+        return try {
+            val a = Friends.auth(ctx, false) ?: return null
+            val (code, text) = Friends.request(ctx, "GET", "/groups/$gid/members/$from/name", a)
+            // The answer is a JSON string, quotes included.
+            val name = if (code == 200) org.json.JSONTokener(text).nextValue() as? String else null
+            name?.take(30)?.takeIf { it.isNotBlank() }?.also { names["$gid/$from"] = it }
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** A notification for a friend's message, unless the app is on screen. */
@@ -206,7 +265,7 @@ class FriendsLink(private val ctx: Context) {
     }
 
     private inline fun safely(what: String, block: () -> Unit) {
-        if (!running && what != "remove position") return
+        if (!running) return
         try {
             block()
         } catch (e: Exception) {
@@ -219,7 +278,13 @@ class FriendsLink(private val ctx: Context) {
         const val CHANNEL_ID = "friends"
         /** How often the position goes out while sharing. */
         const val SEND_EVERY_MS = 15_000L
+        /** Sign-in ids, before one is put into a database path. */
+        private val SENDER = Regex("[A-Za-z0-9_-]{1,128}")
         /** A fix older than this is not sent. */
         private const val FIX_STALE_MS = 60_000L
+        /** On stopping, how long a request already under way may take to finish before the position is removed. */
+        private const val IN_FLIGHT_WAIT_MS = 6_000L
+        /** On stopping, the longest the recorder is kept awake waiting for the removal. */
+        const val STOP_DEADLINE_MS = 15_000L
     }
 }

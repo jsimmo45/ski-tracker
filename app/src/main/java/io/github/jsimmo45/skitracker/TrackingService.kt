@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -161,6 +162,9 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     @SuppressLint("MissingPermission", "WakelockTimeout")
     private fun beginRecording(id: String, started: Long) {
         try {
+            // Carrying on with a day whose log has already been compressed
+            // (rare: it has to have sat untouched for a day first).
+            store.ensurePlain(id)
             val file = store.csvFile(id)
             val isNew = !file.exists() || file.length() == 0L
             val w = BufferedWriter(FileWriter(file, true))
@@ -255,19 +259,30 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             }
             writer = null
         }
-        // Before the wake lock goes, so the phone stays awake long enough
-        // to take this phone's position off friends' maps.
-        friends?.stop()
+        val link = friends
         friends = null
-        wakeLock?.let { if (it.isHeld) it.release() }
+        val lock = wakeLock
         wakeLock = null
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         if (wasRecording) Log.i(TAG, "Stopped $trackId after $fixCount fixes")
         trackId = null
         lastFix = null
+        // The day is on disk: say so and take the notification down now.
+        // What is left needs the network, which a mountain often lacks, and
+        // must never keep the screen showing a recording that has ended.
         publishStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+
+        // Taking this phone's position off friends' maps happens in the
+        // background. The wake lock is kept until that is done (or its
+        // deadline passes), then the service ends, unless a new recording
+        // has started in the meantime: that one has its own lock and link.
+        val finish = {
+            lock?.let { if (it.isHeld) it.release() }
+            Handler(Looper.getMainLooper()).post { if (!isRecording) stopSelf() }
+            Unit
+        }
+        if (link != null) link.stop(finish) else finish()
     }
 
     override fun onDestroy() {
